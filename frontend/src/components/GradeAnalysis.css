@@ -1,0 +1,747 @@
+.grade-analysis {
+  padding: 0;
+}
+
+.analysis-header {
+  margin-bottom: 24px;
+}
+
+.analysis-header h2 {
+  margin: 0 0 8px 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #111827;
+}
+
+.analysis-header .description {
+  margin: 0;
+  color: #6b7280;
+  font-size: 14px;
+}
+
+
+.cumulative-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.cumulative-stats .stat-card {
+  position: relative;
+  background: #fff;
+  border-radius: 16px;
+  padding: 24px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  overflow: hidden;
+  transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+.cumulative-stats .stat-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 16px 16px 0 0;
+}
+
+.cumulative-stats .stat-card:hover {
+  transform: translateY(-8px) scale(1.02);
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.15);
+}
+
+
+.card-decoration {
+  position: absolute;
+  bottom: -20px;
+  right: -20px;
+  width: 100px;
+  height: 100px;
+  border-radius: 50%;
+  opacity: 0.1;
+  transition: all 0.4s ease;
+}
+
+.stat-card:hover .card-decoration {
+  transform: scale(1.2);
+  opacity: 0.15;
+}
+
+.card-glow {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 150%;
+  height: 150%;
+  opacity: 0;
+  transition: opacity 0.4s ease;
+  pointer-events: none;
+}
+
+.stat-card:hover .card-glow {
+  opacity: 1;
+}
+
+
+.stat-card.card-gpa {
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: white;
+}
+
+.stat-card.card-gpa::before {
+  background: linear-gradient(90deg, #f093fb, #f5576c);
+}
+
+.stat-card.card-gpa .card-decoration {
+  background: white;
+}
+
+.stat-card.card-gpa .card-glow {
+  background: radial-gradient(circle, rgba(240,147,251,0.3) 0%, transparent 70%);
+}
+
+.stat-card.card-gpa .stat-label {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.stat-card.card-gpa .stat-value {
+  color: white;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+}
+
+
+.stat-card.card-score {
+  background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);
+  color: white;
+}
+
+.stat-card.card-score::before {
+  background: linear-gradient(90deg, #56ab2f, #a8e063);
+}
+
+.stat-card.card-score .card-decoration {
+  background: white;
+}
+
+.stat-card.card-score .card-glow {
+  background: radial-gradient(circle, rgba(56,239,125,0.3) 0%, transparent 70%);
+}
+
+.stat-card.card-score .stat-label {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.stat-card.card-score .stat-value {
+  color: white;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+}
+
+
+.stat-card.card-credits {
+  background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+  color: white;
+}
+
+.stat-card.card-credits::before {
+  background: linear-gradient(90deg, #43e97b, #38f9d7);
+}
+
+.stat-card.card-credits .card-decoration {
+  background: white;
+}
+
+.stat-card.card-credits .card-glow {
+  background: radial-gradient(circle, rgba(0,242,254,0.3) 0%, transparent 70%);
+}
+
+.stat-card.card-credits .stat-label {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.stat-card.card-credits .stat-value {
+  color: white;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+}
+
+
+.stat-card.card-courses {
+  background: linear-gradient(135deg, #fa709a 0%, #fee140 100%);
+  color: white;
+}
+
+.stat-card.card-courses::before {
+  background: linear-gradient(90deg, #f093fb, #f5576c);
+}
+
+.stat-card.card-courses .card-decoration {
+  background: white;
+}
+
+.stat-card.card-courses .card-glow {
+  background: radial-gradient(circle, rgba(254,225,64,0.3) 0%, transparent 70%);
+}
+
+.stat-card.card-courses .stat-label {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.stat-card.card-courses .stat-value {
+  color: white;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+}
+
+.cumulative-stats .stat-icon {
+  font-size: 40px;
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.15));
+  animation: float 3s ease-in-out infinite;
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+
+.cumulative-stats .stat-content {
+  flex: 1;
+  z-index: 1;
+}
+
+.cumulative-stats .stat-label {
+  font-size: 13px;
+  margin-bottom: 6px;
+  font-weight: 500;
+}
+
+.cumulative-stats .stat-value {
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: -1px;
+}
+
+
+.chart-section {
+  margin-bottom: 24px;
+}
+
+.chart-card {
+  position: relative;
+  background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%);
+  border-radius: 16px;
+  padding: 22px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  overflow: hidden;
+}
+
+.chart-card::before {
+  content: '';
+  position: absolute;
+  top: -60px;
+  right: -60px;
+  width: 160px;
+  height: 160px;
+  background: radial-gradient(circle, rgba(99, 102, 241, 0.18), transparent 70%);
+  pointer-events: none;
+}
+
+.chart-card::after {
+  content: '';
+  position: absolute;
+  bottom: -80px;
+  left: -80px;
+  width: 200px;
+  height: 200px;
+  background: radial-gradient(circle, rgba(16, 185, 129, 0.12), transparent 70%);
+  pointer-events: none;
+}
+
+.chart-card.trend-chart {
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  border: none;
+  box-shadow: 0 8px 32px rgba(102, 126, 234, 0.1);
+  position: relative;
+  overflow: hidden;
+}
+
+.chart-card.trend-chart::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: linear-gradient(90deg, #667eea, #764ba2, #f093fb, #10b981, #38ef7d);
+  background-size: 200% 100%;
+  animation: gradientMove 3s ease infinite;
+}
+
+@keyframes gradientMove {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+.chart-card h3 {
+  margin: 0 0 20px 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #111827;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chart-container {
+  width: 100%;
+}
+
+
+.distribution-section {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.chart-card.half {
+  min-height: 320px;
+}
+
+
+.semester-section {
+  background: #fff;
+  border-radius: 12px;
+  padding: 20px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  border: 1px solid #e5e7eb;
+}
+
+.semester-section > h3 {
+  margin: 0 0 16px 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.semester-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 16px;
+}
+
+.semester-card {
+  position: relative;
+  background: linear-gradient(135deg, #ffffff 0%, #f1f5f9 100%);
+  border-radius: 14px;
+  padding: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
+  transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s;
+  overflow: hidden;
+}
+
+.semester-card::before {
+  content: '';
+  position: absolute;
+  top: -40px;
+  right: -40px;
+  width: 120px;
+  height: 120px;
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.15), transparent 70%);
+  pointer-events: none;
+}
+
+.semester-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 12px 26px rgba(59, 130, 246, 0.15);
+  border-color: #6366f1;
+}
+
+.semester-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.semester-name {
+  font-weight: 600;
+  color: #111827;
+  font-size: 15px;
+}
+
+.semester-badge {
+  background: #dbeafe;
+  color: #1d4ed8;
+  padding: 4px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.semester-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.semester-stat {
+  text-align: center;
+  padding: 8px 4px;
+  background: #fff;
+  border-radius: 8px;
+}
+
+.semester-stat.main {
+  background: linear-gradient(135deg, #eff6ff, #dbeafe);
+}
+
+.semester-stat .label {
+  display: block;
+  font-size: 11px;
+  color: #6b7280;
+  margin-bottom: 4px;
+}
+
+.semester-stat .value {
+  display: block;
+  font-size: 18px;
+  font-weight: 700;
+  color: #111827;
+}
+
+.semester-stat .value.gpa {
+  color: #3b82f6;
+}
+
+.semester-stat .value.score {
+  color: #10b981;
+}
+
+.semester-highlight {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px dashed #e5e7eb;
+}
+
+.highlight-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+}
+
+.highlight-label {
+  color: #6b7280;
+}
+
+.highlight-value {
+  color: #111827;
+  font-weight: 500;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.highlight-item.best .highlight-value {
+  color: #10b981;
+}
+
+.highlight-item.worst .highlight-value {
+  color: #f59e0b;
+}
+
+
+.grade-analysis .empty-state {
+  text-align: center;
+  padding: 60px 20px;
+  background: #fff;
+  border-radius: 12px;
+  border: 1px solid #e5e7eb;
+}
+
+.grade-analysis .empty-state p {
+  margin: 0;
+  color: #6b7280;
+  font-size: 16px;
+}
+
+.grade-analysis .empty-state .hint {
+  margin-top: 8px;
+  font-size: 14px;
+  color: #9ca3af;
+}
+
+
+@media (max-width: 1024px) {
+  .cumulative-stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  
+  .distribution-section {
+    grid-template-columns: 1fr;
+  }
+}
+
+.score-distribution-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.score-legend-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #ffffff;
+  color: #111827;
+  text-align: left;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+}
+
+.score-legend-item.is-active {
+  border-color: #6366f1;
+  background: #eef2ff;
+  box-shadow: 0 8px 18px rgba(99, 102, 241, 0.18);
+}
+
+.score-legend-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.score-legend-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  flex: 0 0 12px;
+}
+
+.score-legend-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.score-legend-right {
+  font-size: 13px;
+  color: #6b7280;
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .grade-analysis {
+    padding: 0;
+  }
+
+  .analysis-header {
+    margin-bottom: 18px;
+  }
+
+  .analysis-header h2 {
+    font-size: 20px;
+    line-height: 1.25;
+  }
+
+  .analysis-header .description {
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .cumulative-stats {
+    grid-template-columns: 1fr;
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+
+  .cumulative-stats .stat-card {
+    padding: 16px 16px 14px;
+    border-radius: 14px;
+    gap: 12px;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+  }
+
+  .cumulative-stats .stat-card:hover {
+    transform: none;
+  }
+
+  .cumulative-stats .stat-icon {
+    font-size: 28px;
+    min-width: 34px;
+    animation: none;
+  }
+
+  .cumulative-stats .stat-label {
+    font-size: 12px;
+    margin-bottom: 4px;
+  }
+
+  .cumulative-stats .stat-value {
+    font-size: 26px;
+    line-height: 1.1;
+  }
+
+  .chart-section,
+  .distribution-section {
+    margin-bottom: 18px;
+  }
+
+  .chart-card {
+    padding: 16px 14px;
+    border-radius: 14px;
+    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
+  }
+
+  .chart-card::before,
+  .chart-card::after,
+  .card-decoration,
+  .card-glow {
+    display: none;
+  }
+
+  .chart-card h3,
+  .semester-section > h3 {
+    font-size: 15px;
+    margin-bottom: 14px;
+    line-height: 1.35;
+  }
+
+  .distribution-section {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .chart-card.half {
+    min-height: auto;
+  }
+
+  .semester-section {
+    padding: 16px 14px;
+    border-radius: 14px;
+  }
+
+  .semester-cards {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .semester-card {
+    padding: 14px;
+    border-radius: 12px;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.07);
+  }
+
+  .semester-card:hover {
+    transform: none;
+  }
+
+  .semester-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .semester-name {
+    font-size: 14px;
+    line-height: 1.4;
+    word-break: break-word;
+  }
+
+  .semester-badge {
+    font-size: 11px;
+    padding: 3px 8px;
+  }
+
+  .semester-stats {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+
+  .semester-stat {
+    padding: 10px 6px;
+  }
+
+  .semester-stat .label {
+    font-size: 10px;
+  }
+
+  .semester-stat .value {
+    font-size: 16px;
+  }
+
+  .semester-highlight {
+    gap: 10px;
+    padding-top: 10px;
+  }
+
+  .highlight-item {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    font-size: 12px;
+  }
+
+  .highlight-value {
+    max-width: 100%;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: initial;
+    line-height: 1.45;
+    word-break: break-word;
+  }
+
+  .grade-analysis .empty-state {
+    padding: 36px 16px;
+    border-radius: 14px;
+  }
+
+  .grade-analysis .empty-state p {
+    font-size: 15px;
+  }
+
+  .grade-analysis .empty-state .hint {
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 420px) {
+  .semester-stats {
+    grid-template-columns: 1fr;
+  }
+
+  .cumulative-stats .stat-card {
+    padding: 14px 14px 12px;
+  }
+
+  .cumulative-stats .stat-value {
+    font-size: 24px;
+  }
+
+  .chart-card,
+  .semester-section {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+}

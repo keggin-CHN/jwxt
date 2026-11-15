@@ -1,10 +1,8 @@
 import React, { useState } from 'react';
 import axios from 'axios';
 import './LogsPanel.css';
-
 function LogsPanel({ logs, onRefresh }) {
   const [isClearing, setIsClearing] = useState(false);
-
   const getLogIcon = (level) => {
     switch(level) {
       case 'success':
@@ -17,16 +15,13 @@ function LogsPanel({ logs, onRefresh }) {
         return 'ℹ️';
     }
   };
-
   const getLogClass = (level) => {
     return `log-item log-${level}`;
   };
-
   const handleClearLogs = async () => {
     if (!window.confirm('确定要清空所有日志吗？')) {
       return;
     }
-
     setIsClearing(true);
     try {
       const response = await axios.post('/api/logs/clear');
@@ -42,7 +37,6 @@ function LogsPanel({ logs, onRefresh }) {
       setIsClearing(false);
     }
   };
-
   return (
     <div className="logs-panel">
       <div className="panel-header">
@@ -58,7 +52,6 @@ function LogsPanel({ logs, onRefresh }) {
           {isClearing ? '清空中...' : '🗑️ 清空日志'}
         </button>
       </div>
-
       <div className="logs-container">
         {logs.length === 0 ? (
           <div className="no-logs">
@@ -79,5 +72,4 @@ function LogsPanel({ logs, onRefresh }) {
     </div>
   );
 }
-
 export default LogsPanel;

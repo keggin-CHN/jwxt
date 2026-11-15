@@ -1,0 +1,25 @@
+# env / deps
+venv/
+.venv/
+node_modules/
+frontend/node_modules/
+secure_data/
+
+# build outputs
+build/
+frontend/build/
+
+# caches
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+
+# editor
+.idea/
+.vscode/
+
+# logs / temp
+*.log
+*.tmp

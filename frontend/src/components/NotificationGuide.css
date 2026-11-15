@@ -1,0 +1,424 @@
+.guide-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2000;
+  padding: 20px;
+  animation: fadeIn 0.3s ease-out;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.guide-container {
+  background: white;
+  border-radius: 20px;
+  max-width: 600px;
+  width: 100%;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+  animation: slideUp 0.3s ease-out;
+}
+
+@keyframes slideUp {
+  from {
+    transform: translateY(50px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.guide-header {
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: white;
+  padding: 30px;
+  border-radius: 20px 20px 0 0;
+  text-align: center;
+}
+
+.guide-header h2 {
+  margin: 0 0 10px 0;
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.guide-header p {
+  margin: 0;
+  opacity: 0.9;
+  font-size: 14px;
+}
+
+.guide-progress {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 25px;
+  gap: 0;
+}
+
+.progress-dot {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.3);
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 14px;
+  transition: all 0.3s ease;
+}
+
+.progress-dot.active {
+  background: white;
+  color: #667eea;
+  transform: scale(1.1);
+  box-shadow: 0 4px 12px rgba(255, 255, 255, 0.4);
+}
+
+.progress-line {
+  width: 60px;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.3);
+  transition: all 0.3s ease;
+}
+
+.progress-line.active {
+  background: white;
+}
+
+.guide-message {
+  margin: 20px 30px 0;
+  padding: 12px 20px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.guide-message.success {
+  background: #d4edda;
+  color: #155724;
+  border: 1px solid #c3e6cb;
+}
+
+.guide-message.error {
+  background: #f8d7da;
+  color: #721c24;
+  border: 1px solid #f5c6cb;
+}
+
+.guide-message.info {
+  background: #d1ecf1;
+  color: #0c5460;
+  border: 1px solid #bee5eb;
+}
+
+.guide-body {
+  padding: 40px 30px;
+  min-height: 300px;
+}
+
+.guide-step {
+  animation: stepSlideIn 0.4s ease-out;
+}
+
+@keyframes stepSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.step-icon {
+  font-size: 48px;
+  text-align: center;
+  margin-bottom: 20px;
+}
+
+.guide-step h3 {
+  margin: 0 0 10px 0;
+  font-size: 22px;
+  text-align: center;
+  color: #333;
+}
+
+.step-desc {
+  text-align: center;
+  color: #666;
+  margin: 0 0 30px 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.guide-option {
+  margin-bottom: 25px;
+  padding: 20px;
+  background: #f8f9fa;
+  border-radius: 12px;
+}
+
+.switch-label {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+}
+
+.switch-label input[type="checkbox"] {
+  display: none;
+}
+
+.switch-slider {
+  position: relative;
+  width: 48px;
+  height: 26px;
+  background: #ccc;
+  border-radius: 26px;
+  margin-right: 12px;
+  transition: background 0.3s;
+}
+
+.switch-slider::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  background: white;
+  border-radius: 50%;
+  transition: transform 0.3s;
+}
+
+.switch-label input:checked + .switch-slider {
+  background: #667eea;
+}
+
+.switch-label input:checked + .switch-slider::after {
+  transform: translateX(22px);
+}
+
+.switch-text {
+  font-weight: 500;
+  color: #333;
+  font-size: 15px;
+}
+
+.guide-input-group {
+  margin-top: 20px;
+}
+
+.guide-input-group label {
+  display: block;
+  margin-bottom: 8px;
+  font-weight: 500;
+  color: #555;
+  font-size: 14px;
+}
+
+.guide-input-group input {
+  width: 100%;
+  padding: 12px 15px;
+  border: 2px solid #e1e4e8;
+  border-radius: 8px;
+  font-size: 14px;
+  transition: all 0.3s;
+  box-sizing: border-box;
+}
+
+.guide-input-group input:focus {
+  outline: none;
+  border-color: #667eea;
+  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+}
+
+.input-hint {
+  margin: 8px 0 0 0;
+  font-size: 13px;
+  color: #888;
+  line-height: 1.5;
+}
+
+.warning-box {
+  margin-top: 25px;
+  padding: 20px;
+  background: #fff3cd;
+  border: 2px solid #ffc107;
+  border-radius: 12px;
+  color: #856404;
+}
+
+.warning-box strong {
+  display: block;
+  margin-bottom: 10px;
+  font-size: 15px;
+  color: #d39e00;
+}
+
+.warning-box p {
+  margin: 5px 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.guide-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20px 30px 30px;
+  border-top: 1px solid #e1e4e8;
+}
+
+.guide-btn {
+  padding: 12px 28px;
+  border: none;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.3s;
+}
+
+.guide-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.guide-btn-skip {
+  background: transparent;
+  color: #999;
+}
+
+.guide-btn-skip:hover:not(:disabled) {
+  color: #666;
+  background: #f8f9fa;
+}
+
+.guide-btn-group {
+  display: flex;
+  gap: 12px;
+}
+
+.guide-btn-back {
+  background: #f8f9fa;
+  color: #555;
+}
+
+.guide-btn-back:hover:not(:disabled) {
+  background: #e9ecef;
+}
+
+.guide-btn-next {
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: white;
+  box-shadow: 0 4px 12px rgba(102, 126, 234, 0.3);
+}
+
+.guide-btn-next:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 20px rgba(102, 126, 234, 0.4);
+}
+
+.guide-btn-next:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+
+@media (max-width: 768px) {
+  .guide-container {
+    margin: 10px;
+    max-height: 95vh;
+  }
+
+  .guide-header {
+    padding: 20px;
+  }
+
+  .guide-header h2 {
+    font-size: 20px;
+  }
+
+  .guide-body {
+    padding: 30px 20px;
+    min-height: 250px;
+  }
+
+  .progress-line {
+    width: 40px;
+  }
+
+  .progress-dot {
+    width: 32px;
+    height: 32px;
+    font-size: 13px;
+  }
+
+  .step-icon {
+    font-size: 40px;
+  }
+
+  .guide-step h3 {
+    font-size: 18px;
+  }
+
+  .guide-footer {
+    padding: 15px 20px 20px;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .guide-btn-skip {
+    order: 2;
+    flex: 1;
+  }
+
+  .guide-btn-group {
+    order: 1;
+    flex: 1;
+    width: 100%;
+  }
+
+  .guide-btn {
+    padding: 10px 20px;
+    font-size: 14px;
+  }
+}
+
+
+.guide-container::-webkit-scrollbar {
+  width: 6px;
+}
+
+.guide-container::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.guide-container::-webkit-scrollbar-thumb {
+  background: #ccc;
+  border-radius: 3px;
+}
+
+.guide-container::-webkit-scrollbar-thumb:hover {
+  background: #999;
+}

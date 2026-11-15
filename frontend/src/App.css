@@ -3,28 +3,125 @@
   margin: 0 auto;
   padding: 20px;
   min-height: 100vh;
+  position: relative;
+}
+
+.App.App--login {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+}
+
+.app-shell {
+  position: relative;
+  min-height: 100vh;
+}
+
+.app-bg {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw;
+  height: 100vh;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+  opacity: 0.35;
+  z-index: -1;
+  pointer-events: none;
+}
+
+@media (min-width: 769px) {
+  .app-bg {
+    background-image: url('https://api.elaina.cat/random/');
+  }
+}
+
+@media (max-width: 768px) {
+  .app-bg {
+    background-image: url('https://api.elaina.cat/random/mobile/');
+  }
 }
 
 .header {
-  text-align: center;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   color: white;
   margin-bottom: 30px;
-  padding: 20px;
+  padding: 20px 30px;
   background: rgba(255, 255, 255, 0.1);
   backdrop-filter: blur(10px);
   border-radius: 15px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
 }
 
+.header-left {
+  text-align: left;
+}
+
 .header h1 {
-  font-size: 2.5em;
-  margin-bottom: 10px;
+  font-size: 2.2em;
+  margin: 0 0 5px 0;
   text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.2);
 }
 
 .header p {
-  font-size: 1.1em;
+  font-size: 1em;
   opacity: 0.9;
+  margin: 0;
+}
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+}
+
+.user-info {
+  background: rgba(255, 255, 255, 0.2);
+  padding: 10px 20px;
+  border-radius: 25px;
+  font-size: 1em;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.admin-badge {
+  background: linear-gradient(135deg, #ffd700 0%, #ffed4e 100%);
+  color: #333;
+  padding: 3px 10px;
+  border-radius: 12px;
+  font-size: 0.85em;
+  font-weight: bold;
+  margin-left: 5px;
+}
+
+.logout-btn {
+  background: linear-gradient(135deg, #ff6b6b 0%, #ee5a6f 100%);
+  color: white;
+  border: none;
+  padding: 14px 28px;
+  border-radius: 25px;
+  font-size: 1.05em;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  box-shadow: 0 4px 12px rgba(255, 107, 107, 0.3);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.logout-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(255, 107, 107, 0.4);
+  background: linear-gradient(135deg, #ff5252 0%, #f44336 100%);
 }
 
 .nav-tabs {
@@ -99,6 +196,62 @@
 @media (max-width: 768px) {
   .App {
     padding: 10px;
+  }
+
+  .header {
+    flex-direction: column;
+    padding: 15px;
+    gap: 15px;
+  }
+
+  .header h1 {
+    font-size: 1.5em;
+  }
+
+  .header p {
+    font-size: 0.85em;
+  }
+
+  .header-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .user-info {
+    font-size: 0.85em;
+    padding: 8px 12px;
+  }
+
+  .admin-badge {
+    font-size: 0.75em;
+    padding: 2px 8px;
+  }
+
+  .logout-btn {
+    padding: 10px 18px;
+    font-size: 0.9em;
+  }
+
+  .nav-tabs {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .nav-tabs button {
+    padding: 10px 12px;
+    font-size: 0.85em;
+    min-width: calc(50% - 4px);
+  }
+
+  .main-content {
+    padding: 15px;
+  }
+
+  .footer {
+    flex-direction: column;
+    gap: 10px;
+    font-size: 0.85em;
   }
 
   .header h1 {

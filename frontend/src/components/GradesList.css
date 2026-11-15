@@ -143,25 +143,51 @@
 }
 
 @media (max-width: 768px) {
+  .grades-list {
+    gap: 15px;
+  }
+
   .list-header {
     flex-direction: column;
     align-items: stretch;
+    gap: 10px;
+  }
+
+  .list-header h2 {
+    font-size: 1.3em;
   }
 
   .controls {
     flex-direction: column;
+    gap: 8px;
   }
 
-  .search-input {
+  .search-input,
+  .sort-select {
     min-width: 100%;
+    padding: 10px 12px;
+    font-size: 0.9em;
   }
 
   .grades-table {
-    font-size: 12px;
+    font-size: 0.75em;
   }
 
   .grades-table th,
   .grades-table td {
-    padding: 8px;
+    padding: 8px 6px;
+  }
+
+  .score {
+    font-size: 1em;
+  }
+
+  .new-badge {
+    font-size: 0.65em;
+    padding: 1px 6px;
+  }
+
+  .no-data p {
+    font-size: 1em;
   }
 }

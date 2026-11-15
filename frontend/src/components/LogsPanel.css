@@ -146,10 +146,28 @@
 }
 
 @media (max-width: 768px) {
+  .logs-panel {
+    gap: 15px;
+  }
+
   .panel-header {
     flex-direction: column;
     align-items: flex-start;
     gap: 10px;
+  }
+
+  .panel-header h2 {
+    font-size: 1.3em;
+  }
+
+  .log-count {
+    font-size: 0.8em;
+  }
+
+  .clear-logs-btn {
+    padding: 8px 16px;
+    font-size: 0.9em;
+    width: 100%;
   }
 
   .logs-container {
@@ -158,5 +176,22 @@
 
   .log-item {
     padding: 12px;
+    gap: 10px;
+  }
+
+  .log-icon {
+    font-size: 1.2em;
+  }
+
+  .log-message {
+    font-size: 0.85em;
+  }
+
+  .log-time {
+    font-size: 0.75em;
+  }
+
+  .no-logs p {
+    font-size: 1em;
   }
 }
