@@ -105,6 +105,8 @@ log_lock = threading.Lock()
 account_lock = threading.RLock()
 rate_limit_lock = threading.Lock()
 rate_limit_buckets = {}
+# 配置变更时置位，唤醒监控线程使其立即生效（无需等待当前周期结束）
+config_wakeup_event = threading.Event()
 ALLOWED_WECHAT_WEBHOOK_HOSTS = {'qyapi.weixin.qq.com'}
 SYSTEM_CONFIG_BOOL_KEYS = {'smtp_enabled', 'monitor_enabled', 'daily_report_enabled'}
 SYSTEM_CONFIG_INTERVAL_KEYS = {
@@ -1745,7 +1747,11 @@ def monitor_thread():
             cfg = load_system_config() or {}
             if cfg.get('monitor_enabled', True) is False:
                 return False
-            time.sleep(1)
+            # 期间配置有变更则立即醒来，使新间隔/开关即刻生效
+            if config_wakeup_event.is_set():
+                config_wakeup_event.clear()
+                return True
+            config_wakeup_event.wait(1)
             remaining -= 1
         return True
 
@@ -1929,6 +1935,10 @@ def update_system_config():
             existing = load_system_config()
             merged = {**existing, **patch}
             save_system_config(merged)
+        # 监控相关配置有变化时唤醒监控线程，使新间隔/开关立即生效
+        monitor_keys = SYSTEM_CONFIG_INTERVAL_KEYS | {'monitor_enabled'}
+        if any(merged.get(k) != existing.get(k) for k in monitor_keys):
+            config_wakeup_event.set()
         old_monitor = existing.get('monitor_enabled', True) is not False
         new_monitor = merged.get('monitor_enabled', True) is not False
         if old_monitor != new_monitor:
