@@ -21,10 +21,10 @@ from flask_cors import CORS
 import smtplib
 import ssl
 from email.message import EmailMessage
-from html import escape as html_escape
+from html import escape as html_escape, unescape as html_unescape
 from functools import wraps
 import secrets
-from urllib.parse import urlparse, parse_qs, urljoin
+from urllib.parse import urlparse, parse_qs, urljoin, urlencode, urlsplit, urlunsplit, parse_qsl
 urllib3.disable_warnings()
 for _stream in (sys.stdout, sys.stderr):
     try:
@@ -41,9 +41,9 @@ CAS_RSA_EXPONENT_HEX = "010001"
 # CAS 中登记的 service 仍是 HTTP（改成 HTTPS 会返回"应用未注册"），但访问入口用 HTTPS。
 app_url = 'https://jwxt.njfu.edu.cn/sso.jsp'
 cas_service_url = 'http://jwxt.njfu.edu.cn/sso.jsp'
-uia_url = f'https://uia.njfu.edu.cn/authserver/login?service={cas_service_url}'
+uia_url = f'https://uia.njfu.edu.cn/authserver/login?{urlencode({"service": cas_service_url})}'
 headers = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.111 Safari/537.36'
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36'
 }
 
 
@@ -98,13 +98,18 @@ monitor_status = {
     'current_gpa': 0.0,
     'total_credits': 0.0,
     'today_new_count': 0,
-    'last_daily_push_date': None
+    'last_daily_push_date': None,
+    'auth_required': False,
+    'auth_message': ''
 }
 status_lock = threading.RLock()
 log_lock = threading.Lock()
 account_lock = threading.RLock()
 rate_limit_lock = threading.Lock()
 rate_limit_buckets = {}
+pending_auth_lock = threading.Lock()
+pending_auth_store = {}
+PENDING_AUTH_TTL_SECONDS = 600
 # 配置变更时置位，唤醒监控线程使其立即生效（无需等待当前周期结束）
 config_wakeup_event = threading.Event()
 ALLOWED_WECHAT_WEBHOOK_HOSTS = {'qyapi.weixin.qq.com'}
@@ -302,6 +307,51 @@ def load_account_virtual_courses():
 
 def save_account_virtual_courses(courses):
     _save_account_blob('virtual_courses', courses or [])
+
+
+def save_session_cookies(sess):
+    """Persist JWXT/CAS cookies (including trusted-device cookies) in encrypted SQLite."""
+    if not sess:
+        return
+    now = int(time.time())
+    cookies = []
+    for c in sess.cookies:
+        if c.expires and isinstance(c.expires, (int, float)) and c.expires < now:
+            continue
+        cookies.append({
+            'name': c.name,
+            'value': c.value,
+            'domain': c.domain,
+            'path': c.path or '/',
+            'secure': bool(c.secure),
+            'expires': int(c.expires) if isinstance(c.expires, (int, float)) else None,
+        })
+    _save_account_blob('session_cookies', cookies)
+
+
+def load_session_cookies(sess=None):
+    """Restore persisted JWXT/CAS cookies into a requests.Session."""
+    target = sess if sess is not None else _new_jwxt_session()
+    stored = _load_account_blob('session_cookies', [])
+    now = int(time.time())
+    if isinstance(stored, list):
+        for item in stored:
+            if not isinstance(item, dict) or not item.get('name'):
+                continue
+            exp = item.get('expires')
+            if isinstance(exp, (int, float)) and exp < now:
+                continue
+            try:
+                target.cookies.set(
+                    item['name'],
+                    item.get('value', ''),
+                    domain=item.get('domain') or '',
+                    path=item.get('path') or '/',
+                    secure=bool(item.get('secure', False)),
+                )
+            except Exception:
+                continue
+    return target
 
 
 def load_system_config():
@@ -653,87 +703,717 @@ def encrypt_rsa(data):
         return data
 
 
-def uia_login(stu_id, stu_pwd):
-    """Log in through the current NJFU CAS form and return the authenticated session.
+def _safe_cas_url(url):
+    """Strip query strings and fragments before logging CAS/JWXT URLs."""
+    parts = urlsplit(url or '')
+    return f'{parts.scheme}://{parts.hostname or ""}{parts.path.split(";", 1)[0]}'
 
-    2025 版 CAS 登录页表单 id 已从 casLoginForm 改为 fm1，且不再带
-    pwdDefaultEncryptSalt（改用硬编码 RSA 公钥加密）。这里同时兼容两种形态。
-    """
-    session = _new_jwxt_session()
-    verify_tls = _jwxt_verify_tls()
-    try:
-        session.get(app_url, verify=verify_tls, allow_redirects=True, timeout=10)
-        login_page = session.get(
-            uia_url,
-            verify=verify_tls,
-            allow_redirects=True,
-            timeout=10,
+
+def _follow_cas_page_redirects(session, response, verify_tls=True, max_hops=5):
+    """Follow inline JS and meta-refresh redirects returned by CAS/JWXT pages."""
+    allowed_hosts = {'uia.njfu.edu.cn', 'jwxt.njfu.edu.cn'}
+    for _ in range(max_hops):
+        if response is None or response.status_code != 200:
+            return response
+        soup = BeautifulSoup(response.content, 'html.parser')
+        if soup.find('input', {'name': 'execution'}):
+            return response
+        target = None
+        script = '\n'.join(tag.get_text() for tag in soup.find_all('script', src=False))
+        match = re.search(
+            r"(?:window\.)?location(?:\.href)?\s*=\s*['\"]([^'\"]+)['\"]"
+            r"|(?:window\.)?location\.(?:replace|assign)\(\s*['\"]([^'\"]+)['\"]",
+            script
         )
-        soup = BeautifulSoup(login_page.text, 'html.parser')
-        form = soup.find('form', id='casLoginForm')
-        if form is None:
-            for candidate in soup.find_all('form'):
-                if candidate.find('input', {'name': 'username'}) and candidate.find('input', {'type': 'password'}):
-                    form = candidate
-                    break
-        if not form:
-            _safe_print('CAS login form was not found')
-            return None
-
-        # Keep hidden fields supplied by the current CAS page. These values
-        # have changed between deployments, so do not hardcode them.
-        data = {}
-        for field in form.find_all('input'):
-            name = field.get('name')
-            if name:
-                data[name] = field.get('value', '')
-        salt_field = form.find('input', id='pwdDefaultEncryptSalt')
-        salt = salt_field.get('value', '').strip() if salt_field else ''
-        if salt:
-            data['password'] = encrypt_aes(stu_pwd, salt)
+        if match:
+            target = match.group(1) or match.group(2)
         else:
-            data['password'] = encrypt_rsa(stu_pwd)
-            data.setdefault('encrypted', 'true')
-            data.setdefault('loginType', '1')
-        data['username'] = stu_id
-        action = form.get('action') or uia_url
-        post_url = urljoin(login_page.url, action)
-        response = session.post(
-            post_url,
-            data=data,
-            headers={'Referer': login_page.url},
+            meta = soup.find('meta', attrs={'http-equiv': re.compile(r'^refresh$', re.I)})
+            if meta and meta.get('content'):
+                meta_match = re.search(r'url\s*=\s*([^;]+)$', meta['content'], re.I)
+                if meta_match:
+                    target = meta_match.group(1).strip().strip('\'"')
+        if not target:
+            return response
+        target = urljoin(response.url, html_unescape(target).strip())
+        parts = urlsplit(target)
+        if parts.scheme not in ('http', 'https') or (parts.hostname or '').lower() not in allowed_hosts:
+            return response
+        if parts.scheme == 'http' and (parts.hostname or '').lower() == 'jwxt.njfu.edu.cn':
+            target = urlunsplit(('https', parts.netloc, parts.path, parts.query, parts.fragment))
+        _safe_print(f'[CAS] Following JS redirect to {_safe_cas_url(target)}')
+        response = session.get(
+            target,
+            headers={
+                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                'Referer': response.url,
+            },
             verify=verify_tls,
             allow_redirects=True,
             timeout=15,
         )
-        final_host = (urlparse(response.url).hostname or '').lower()
-        if response.status_code == 200 and final_host != 'uia.njfu.edu.cn':
-            return session
+    return response
+
+
+def _extract_cas_error(soup):
+    """Extract error message across legacy and upgraded Sudy/NJFU CAS views."""
+    msg_tag = (
+        soup.find(id=re.compile(r'^(?:msg\d*|otpmsg\d*|showErrorTip)$'))
+        or soup.find('div', {'class': 'form-error'})
+        or soup.find('div', {'class': 'auth_error'})
+        or soup.find('span', {'class': 'form-error'})
+        or soup.find(id='msg')
+    )
+    if msg_tag:
+        text = msg_tag.get_text(' ', strip=True)
+        if text:
+            return text
+    return None
+
+
+def _is_device_trust_page(soup):
+    """Detect upgraded CAS post-auth new-device trust confirmation page."""
+    if soup.find(id='deviceTrustModal') or soup.find('input', {'name': 'trustDevice'}):
+        return True
+    if soup.find('form', id=re.compile(r'trust', re.I)):
+        return True
+    for tag in soup.find_all('script', src=True):
+        if re.search(r'deviceTrust\.js\?v=', tag.get('src') or '', re.I):
+            return True
+    text = soup.get_text(' ', strip=True)
+    if '检测到新的登录设备' in text or '设为可信任设备' in text:
+        return True
+    for inp in soup.find_all('input', {'name': '_eventId'}):
+        if (inp.get('value') or '').strip() in {'trustDevice', 'trustOnce'}:
+            return True
+    scripts = '\n'.join(tag.get_text() for tag in soup.find_all('script', src=False))
+    if any(tok in scripts for tok in ('openDeviceTrustModal', 'deviceTrustRemember', 'deviceTrustOnce', 'trustDevice', 'trustOnce')):
+        return True
+    return False
+
+
+def _summarize_cas_page(soup, page_url):
+    """Summarize CAS page structure without exposing secrets, cookies, or tokens."""
+    title = soup.title.get_text(' ', strip=True)[:80] if soup.title else '无标题'
+    forms = []
+    for f in soup.find_all('form')[:8]:
+        inputs = []
+        for inp in f.find_all('input')[:20]:
+            name = inp.get('name') or inp.get('id')
+            if not name:
+                continue
+            item = {'name': name, 'type': inp.get('type', 'text')}
+            if name in {'_eventId', 'loginType', 'encrypted'}:
+                item['value'] = (inp.get('value') or '')[:40]
+            inputs.append(item)
+        forms.append({
+            'id': f.get('id'),
+            'action': _safe_cas_url(urljoin(page_url, f.get('action') or '')),
+            'inputs': inputs,
+        })
+    headings = [
+        h.get_text(' ', strip=True)[:80]
+        for h in soup.find_all(['h1', 'h2', 'h3', 'h4'])
+        if h.get_text(' ', strip=True)
+    ][:6]
+    msg_hints = {}
+    for el in soup.find_all(id=re.compile(r'msg|err|tip|error', re.I)):
+        txt = el.get_text(' ', strip=True)
+        if txt:
+            msg_hints[el.get('id')] = txt[:100]
+            if len(msg_hints) >= 8:
+                break
+    scripts = '\n'.join(tag.get_text() for tag in soup.find_all('script', src=False))
+    keywords = (
+        'openDeviceTrustModal', 'deviceTrustRemember', 'deviceTrustOnce',
+        'trustDevice', 'trustOnce', 'sendSms', 'getDynamicCode',
+        'casDynamicLoginForm', 'dynamicCode', 'smscode', 'otpauthcode',
+        'sliderCaptcha', 'openModal', 'reAuth', 'mfa', 'secondFactor',
+        'mobileCode', 'verifyCode', 'chooseAccount', 'passwordExpired',
+    )
+    script_hints = [kw for kw in keywords if kw.lower() in scripts.lower()]
+    return {
+        'url': _safe_cas_url(page_url),
+        'title': title,
+        'headings': headings,
+        'forms': forms,
+        'msg_hints': msg_hints,
+        'script_hints': script_hints,
+    }
+
+
+def _mask_phone(value):
+    s = str(value or '').strip()
+    if not s:
+        return ''
+    if '*' in s:
+        return s
+    if re.fullmatch(r'1[3-9]\d{9}', s):
+        return f'{s[:3]}****{s[-4:]}'
+    if len(s) >= 6:
+        return f'{s[:2]}****{s[-2:]}'
+    return '****'
+
+
+def _cleanup_pending_auth():
+    cutoff = time.time() - PENDING_AUTH_TTL_SECONDS
+    with pending_auth_lock:
+        expired = [k for k, v in pending_auth_store.items() if v.get('created_at', 0) < cutoff]
+        for k in expired:
+            pending_auth_store.pop(k, None)
+
+
+def _store_pending_auth(entry):
+    _cleanup_pending_auth()
+    challenge_id = secrets.token_urlsafe(24)
+    entry['created_at'] = time.time()
+    with pending_auth_lock:
+        pending_auth_store[challenge_id] = entry
+    return challenge_id
+
+
+def _get_pending_auth(challenge_id):
+    _cleanup_pending_auth()
+    if not challenge_id:
         return None
+    with pending_auth_lock:
+        return pending_auth_store.get(challenge_id)
+
+
+def _remove_pending_auth(challenge_id):
+    if not challenge_id:
+        return
+    with pending_auth_lock:
+        pending_auth_store.pop(challenge_id, None)
+
+
+def _is_2fa_page(soup):
+    """Detect Sudy CAS doubleSubmit / SMS dynamic-code verification view.
+
+    Must NOT match the regular login page's secondary SMS tab (fm2 with lowercase
+    `smscode` and `_eventId="submit"`).
+    """
+    for inp in soup.find_all('input', {'name': '_eventId'}):
+        if (inp.get('value') or '').strip() in {'doubleSubmit', 'checkDynamicCode'}:
+            return True
+    if soup.find('form', {'id': 'casDynamicLoginForm'}):
+        return True
+    if soup.find('input', {'name': 'dynamicCode'}):
+        return True
+    # Case-sensitive check: the doubleSubmit 2FA page uses camelCase `smsCode`,
+    # whereas the regular login page's unused SMS tab uses lowercase `smscode`.
+    sms_input = soup.find('input', {'name': 'smsCode'})
+    if sms_input:
+        form = sms_input.find_parent('form')
+        if not (form and form.find('input', {'name': 'password'})):
+            return True
+    return False
+
+
+_GENERIC_CAS_SCRIPTS = (
+    'jquery', 'bootstrap', 'swiper', 'head.min', 'security.js',
+    'captcha.js', 'devicefingerprint', 'devicetrust', 'multipleaccount',
+    'common_scan', 'language.js', 'cas.js', '/sudy_njfu/js/login.js',
+)
+
+
+def _discover_sms_endpoints(soup, page_url, http_session, verify_tls):
+    """Discover SMS-send AJAX endpoint(s) declared on the CAS 2FA page."""
+    inline_scripts = [tag.get_text() for tag in soup.find_all('script', src=False)]
+    script_srcs = []
+    extra_scripts = []
+    for tag in soup.find_all('script', src=True):
+        src = (tag.get('src') or '').strip()
+        if not src:
+            continue
+        script_srcs.append(src)
+        low = src.lower()
+        if any(g in low for g in _GENERIC_CAS_SCRIPTS):
+            continue
+        abs_src = urljoin(page_url, src)
+        sp = urlsplit(abs_src)
+        if sp.scheme == 'https' and (sp.hostname or '').lower() == 'uia.njfu.edu.cn':
+            try:
+                r = http_session.get(abs_src, verify=verify_tls, timeout=10)
+                if r.status_code == 200 and len(r.text) < 200_000:
+                    extra_scripts.append(r.text)
+            except Exception:
+                pass
+
+    discovered = []
+    kw_pat = r'(?:sendsms|smslogin|smsvalid|sendcode|getdynamiccode|dynamiccode|double(?:submit|factor|valid)?|reauth|twofactor|mfa|sms)'
+    url_patterns = [
+        re.compile(rf"""url\s*:\s*(?:contextPath\s*\+\s*)?['"]([^'"]*{kw_pat}[^'"]*)['"]""", re.I),
+        re.compile(rf"""\$\.(?:post|get)\(\s*(?:contextPath\s*\+\s*)?['"]([^'"]*{kw_pat}[^'"]*)['"]""", re.I),
+        re.compile(rf"""['"](/authserver/[^'"]*{kw_pat}[^'"]*)['"]""", re.I),
+    ]
+    exclude_tokens = ('qr', 'face', 'captcha', 'slider', 'logout', 'maccount', 'accountvalid', 'generateqrcode')
+    data_key_pat = re.compile(r"""data\s*:\s*\{([^}]{1,400})\}""", re.S)
+    for blob in inline_scripts + extra_scripts:
+        for pat in url_patterns:
+            for m in pat.finditer(blob):
+                raw_url = m.group(1).strip()
+                if any(ex in raw_url.lower() for ex in exclude_tokens):
+                    continue
+                if raw_url.startswith('/'):
+                    full_url = urljoin('https://uia.njfu.edu.cn', raw_url if raw_url.startswith('/authserver') else '/authserver' + raw_url)
+                elif raw_url.startswith('http'):
+                    full_url = raw_url
+                else:
+                    full_url = urljoin(page_url, raw_url)
+                fp = urlsplit(full_url)
+                if fp.scheme != 'https' or (fp.hostname or '').lower() != 'uia.njfu.edu.cn':
+                    continue
+                if any(fp.path.endswith(ext) for ext in ('.js', '.css', '.png', '.jpg', '.svg', '.ico', '.html')):
+                    continue
+                tail = blob[m.end():m.end() + 500]
+                dm = data_key_pat.search(tail)
+                keys = re.findall(r"""['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*:""", dm.group(1)) if dm else []
+                item = {'url': urlunsplit(('https', fp.netloc, fp.path, fp.query, '')), 'keys': keys}
+                if all(d['url'] != item['url'] for d in discovered):
+                    discovered.append(item)
+
+    for el in soup.find_all(attrs={'data-url': True}):
+        raw_url = (el.get('data-url') or '').strip()
+        if raw_url:
+            full_url = urljoin(page_url, raw_url)
+            fp = urlsplit(full_url)
+            if fp.scheme == 'https' and (fp.hostname or '').lower() == 'uia.njfu.edu.cn':
+                if all(d['url'] != full_url for d in discovered):
+                    discovered.append({'url': full_url, 'keys': []})
+
+    return discovered, script_srcs
+
+
+def _parse_2fa_page(soup, page_url, http_session, verify_tls, fallback_username=''):
+    """Parse Sudy CAS doubleSubmit / dynamic-code 2FA form and SMS endpoints."""
+    code_input = soup.find('input', {'name': re.compile(r'^(?:smsCode|dynamicCode)$', re.I)})
+    form = code_input.find_parent('form') if code_input else None
+    if form is None:
+        form = soup.find('form', {'id': 'casDynamicLoginForm'}) or soup.find('form', {'id': 'fm1'}) or soup.find('form')
+    if form is None:
+        return None
+    action = urljoin(page_url, form.get('action') or page_url)
+    hidden_fields = {}
+    for inp in form.find_all('input', {'type': 'hidden'}):
+        n = inp.get('name')
+        if n:
+            hidden_fields[n] = inp.get('value', '')
+
+    phone_input = form.find('input', {'name': re.compile(r'^(?:phone|mobile|telephone)$', re.I)})
+    phone_name = phone_input.get('name') if phone_input else 'phone'
+    phone_value = (phone_input.get('value') or '').strip() if phone_input else ''
+    phone_placeholder = (phone_input.get('placeholder') or '').strip() if phone_input else ''
+    phone_disabled = bool(phone_input and phone_input.has_attr('disabled'))
+    phone_readonly = bool(phone_input and (phone_input.has_attr('readonly') or phone_disabled))
+    phone_masked = _mask_phone(phone_value) or (_mask_phone(phone_placeholder) if '*' in phone_placeholder else '')
+
+    username_input = form.find('input', {'name': re.compile(r'^(?:username|userName)$')})
+    username_name = username_input.get('name') if username_input else 'username'
+    username_value = (username_input.get('value') or '').strip() if username_input else ''
+    username_disabled = bool(username_input and username_input.has_attr('disabled'))
+
+    req_user_el = form.find(id='request_username') or soup.find(id='request_username')
+    req_user_value = (req_user_el.get('value') or '').strip() if req_user_el else ''
+    type_el = form.find(id='type') or soup.find(id='type')
+    type_value = (type_el.get('value') or '') if type_el else hidden_fields.get('type', '')
+
+    code_name = code_input.get('name') if code_input else 'smsCode'
+    submit_input = form.find('input', {'type': 'submit'})
+    submit_name = (submit_input.get('name') or 'submit') if submit_input else 'submit'
+    submit_value = (submit_input.get('value') or '登 录') if submit_input else '登 录'
+
+    input_meta = [
+        {
+            'id': inp.get('id') or '',
+            'name': inp.get('name') or '',
+            'type': inp.get('type') or 'text',
+            'has_value': bool((inp.get('value') or '').strip()),
+            'readonly': inp.has_attr('readonly'),
+            'disabled': inp.has_attr('disabled'),
+        }
+        for inp in form.find_all('input')[:15]
+    ]
+
+    discovered, script_srcs = _discover_sms_endpoints(soup, page_url, http_session, verify_tls)
+    # Log strictly non-secret template details so we can troubleshoot endpoint mismatches cleanly.
+    _safe_print(
+        '[CAS-2FA] Parsed challenge: '
+        + json.dumps({
+            'action': _safe_cas_url(action),
+            'hidden_names': sorted(hidden_fields.keys()),
+            'event_id': hidden_fields.get('_eventId', ''),
+            'login_type': hidden_fields.get('loginType', ''),
+            'type_val': type_value,
+            'request_username_info': {
+                'found': bool(req_user_el),
+                'name': req_user_el.get('name', '') if req_user_el else '',
+                'has_value': bool(req_user_value),
+                'masked': bool('*' in req_user_value),
+                'matches_phone': bool(req_user_value and req_user_value == phone_value),
+                'matches_username': bool(req_user_value and req_user_value == username_value),
+            },
+            'inputs_meta': input_meta,
+            'discovered_sms': [{'url': _safe_cas_url(d['url']), 'keys': d['keys']} for d in discovered],
+            'script_srcs': script_srcs[:12],
+        }, ensure_ascii=False)
+    )
+    return {
+        'page_url': page_url,
+        'form_action': action,
+        'hidden_fields': hidden_fields,
+        'phone_name': phone_name,
+        'phone_value': phone_value,
+        'phone_masked': phone_masked,
+        'phone_prefilled': bool(phone_value),
+        'phone_readonly': phone_readonly,
+        'phone_disabled': phone_disabled,
+        'username_name': username_name,
+        'username_value': username_value or fallback_username,
+        'username_disabled': username_disabled,
+        'request_username_value': req_user_value or username_value or fallback_username,
+        'type_value': type_value,
+        'code_name': code_name,
+        'submit_name': submit_name,
+        'submit_value': submit_value,
+        'discovered_sms': discovered,
+    }
+
+
+def _parse_device_trust_page(soup, page_url):
+    """Parse Sudy CAS new-device trust confirmation form.
+
+    casTrustDeviceView.jsp may render either its own trust form or inject the
+    modal on top of the previous login/doubleSubmit form. Prefer a dedicated
+    trust form; otherwise keep only execution (+ any trust fields) so we don't
+    accidentally submit stale loginType/doubleSubmit fields.
+    """
+    trust_form = soup.find('form', id=re.compile(r'trust', re.I))
+    if trust_form is None:
+        for f in soup.find_all('form'):
+            if any((inp.get('value') or '').strip() in {'trustDevice', 'trustOnce'} for inp in f.find_all('input', {'name': '_eventId'})):
+                trust_form = f
+                break
+    if trust_form is not None:
+        action = urljoin(page_url, trust_form.get('action') or page_url)
+        hidden_fields = {
+            inp['name']: inp.get('value', '')
+            for inp in trust_form.find_all('input', {'type': 'hidden'})
+            if inp.get('name')
+        }
+        mode = 'dedicated_form'
+    else:
+        base_form = None
+        for f in soup.find_all('form'):
+            if f.find('input', {'name': 'execution'}):
+                base_form = f
+                break
+        action = urljoin(page_url, (base_form.get('action') if base_form else '') or page_url)
+        hidden_fields = {}
+        exec_inp = (base_form or soup).find('input', {'name': 'execution'})
+        if exec_inp and exec_inp.get('value'):
+            hidden_fields['execution'] = exec_inp['value']
+        mode = 'overlay_minimal'
+    # Also inspect inline script snippets referencing deviceTrustRemember/Once (no secrets).
+    inline_scripts = '\n'.join(tag.get_text() for tag in soup.find_all('script', src=False))
+    trust_script_lines = [
+        line.strip()[:140]
+        for line in inline_scripts.splitlines()
+        if any(k in line for k in ('deviceTrustRemember', 'deviceTrustOnce', 'trustDevice', 'trustOnce', 'openDeviceTrustModal'))
+    ][:12]
+    _safe_print(
+        '[CAS-TRUST] Parsed view: '
+        + json.dumps({
+            'mode': mode,
+            'action': _safe_cas_url(action),
+            'hidden_names': sorted(hidden_fields.keys()),
+            'script_lines': trust_script_lines,
+        }, ensure_ascii=False)
+    )
+    return {
+        'page_url': page_url,
+        'form_action': action,
+        'hidden_fields': hidden_fields,
+    }
+
+
+def _classify_cas_response(http_session, response, stu_id, stu_pwd, verify_tls=True):
+    """Classify a CAS POST response as success, device_trust, 2fa challenge, or error."""
+    result_page = BeautifulSoup(response.content, 'html.parser')
+    final_host = (urlparse(response.url).hostname or '').lower()
+    if (
+        response.status_code == 200
+        and final_host != 'uia.njfu.edu.cn'
+        and not result_page.find('input', {'name': 'execution'})
+        and not _is_2fa_page(result_page)
+        and not _is_device_trust_page(result_page)
+    ):
+        return {'status': 'success', 'session': http_session, 'error': None}
+
+    err_text = _extract_cas_error(result_page)
+    # Check device_trust BEFORE 2fa: casTrustDeviceView.jsp renders the trust modal
+    # on top of the previous doubleSubmit view (so smsCode/_eventId=doubleSubmit remain in DOM).
+    if _is_device_trust_page(result_page):
+        trust_info = _parse_device_trust_page(result_page, response.url)
+        summary = _summarize_cas_page(result_page, response.url)
+        _safe_print(f'[CAS] Device trust view: summary={json.dumps(summary, ensure_ascii=False)}')
+        msg = f'统一认证提示: {err_text}' if err_text else '检测到新的登录设备，请选择本次登录方式'
+        return {'status': 'device_trust', 'session': http_session, 'trust_info': trust_info, 'error': msg}
+    if _is_2fa_page(result_page):
+        two_fa = _parse_2fa_page(result_page, response.url, http_session, verify_tls, fallback_username=stu_id)
+        if two_fa:
+            msg = f'统一认证提示: {err_text}' if err_text else '需要完成手机短信二次验证'
+            return {'status': '2fa', 'session': http_session, 'two_fa': two_fa, 'error': msg}
+    if err_text:
+        msg = f'统一认证提示: {err_text}'
+        _safe_print(f'[CAS] {msg}')
+        return {'status': 'error', 'session': None, 'error': msg}
+    if response.status_code != 200:
+        msg = f'统一认证返回异常状态码 (HTTP {response.status_code})'
+        _safe_print(f'[CAS] {msg} url={_safe_cas_url(response.url)}')
+        return {'status': 'error', 'session': None, 'error': msg}
+    summary = _summarize_cas_page(result_page, response.url)
+    _safe_print(f'[CAS] Login failed without explicit message: summary={json.dumps(summary, ensure_ascii=False)}')
+    return {'status': 'error', 'session': None, 'error': f'统一认证停留在中间验证页（{summary["title"]}），未返回账号或密码错误，请查看服务器日志'}
+
+
+def _send_cas_sms_code(entry, phone_override=''):
+    """Trigger CAS SMS verification code sending using the pending 2FA session."""
+    http_session = entry['session']
+    two_fa = entry['two_fa']
+    verify_tls = _jwxt_verify_tls()
+    phone = (phone_override or '').strip() or two_fa.get('phone_value', '')
+    username = two_fa.get('username_value') or entry.get('stu_id', '')
+    hidden = two_fa.get('hidden_fields') or {}
+
+    def _build_payload(keys, default_mode):
+        req_username = two_fa.get('request_username_value') or username
+        type_val = two_fa.get('type_value', hidden.get('type', ''))
+        if keys:
+            payload = {}
+            for k in keys:
+                kl = k.lower()
+                if kl == 'request_username':
+                    # Match login_double.js: `$("#request_username").val()`.
+                    # On doubleSubmit this is the student/account identifier (NOT masked phone).
+                    payload[k] = req_username if 'double' in (cand.get('url') or '').lower() else (phone or req_username)
+                elif kl in {'phone', 'mobile', 'telephone', 'phonenum', 'tel'}:
+                    payload[k] = phone
+                elif kl in {'username', 'user', 'stuid', 'account'}:
+                    payload[k] = username
+                elif kl == 'isen':
+                    payload[k] = 'false'
+                elif kl == 'authcodetypename':
+                    payload[k] = 'reAuthDynamicCodeType'
+                elif kl == 'type':
+                    payload[k] = type_val
+                elif k in hidden:
+                    payload[k] = hidden[k]
+            return payload
+        if default_mode == 'dynamic':
+            return {
+                'userName': username,
+                'authCodeTypeName': 'reAuthDynamicCodeType',
+            }
+        return {
+            'request_username': phone,
+            'isEn': 'false',
+        }
+
+    candidates = list(two_fa.get('discovered_sms') or [])
+    if not candidates:
+        candidates = [
+            {'url': 'https://uia.njfu.edu.cn/authserver/smsLogin/sendSms', 'keys': [], 'mode': 'smsLogin'},
+            {'url': 'https://uia.njfu.edu.cn/authserver/getDynamicCode.do', 'keys': [], 'mode': 'dynamic'},
+        ]
+
+    last_error = '发送验证码失败，请查看服务器日志'
+    for idx, cand in enumerate(candidates):
+        url = cand['url']
+        mode = cand.get('mode') or ('dynamic' if 'dynamic' in url.lower() else 'smsLogin')
+        if mode == 'smsLogin' and not phone:
+            return False, '请输入绑定的手机号后再获取验证码'
+        payload = _build_payload(cand.get('keys') or [], mode)
+        req_headers = {
+            'X-Requested-With': 'XMLHttpRequest',
+            'Origin': 'https://uia.njfu.edu.cn',
+            'Referer': two_fa.get('page_url') or uia_url,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Accept': 'application/json, text/javascript, */*; q=0.01',
+        }
+        try:
+            resp = http_session.post(url, data=payload, headers=req_headers, verify=verify_tls, timeout=15)
+        except Exception as e:
+            _safe_print(f'[CAS-2FA] SMS send exception at {_safe_cas_url(url)}: {e}')
+            last_error = f'发送验证码请求失败: {type(e).__name__}'
+            continue
+
+        _safe_print(f'[CAS-2FA] SMS send {_safe_cas_url(url)} keys={sorted(payload.keys())} -> HTTP {resp.status_code}')
+        if resp.status_code in (404, 405) and idx < len(candidates) - 1:
+            continue
+        if resp.status_code != 200:
+            last_error = f'发送验证码失败（HTTP {resp.status_code}）'
+            break
+        try:
+            res_json = resp.json()
+        except ValueError:
+            body_preview = (resp.text or '').strip()[:100]
+            _safe_print(f'[CAS-2FA] SMS send non-JSON response: {body_preview!r}')
+            return False, '学校接口返回异常格式，请查看服务器日志'
+
+        if isinstance(res_json, dict):
+            _safe_print(
+                '[CAS-2FA] SMS send JSON: '
+                + json.dumps({
+                    'success': res_json.get('success'),
+                    'res': res_json.get('res'),
+                    'errorcode': res_json.get('errorcode') or res_json.get('code'),
+                    'has_msg': bool(res_json.get('errormsg') or res_json.get('errorMsg') or res_json.get('msg') or res_json.get('message') or res_json.get('returnMessage')),
+                }, ensure_ascii=False)
+            )
+            if res_json.get('success') is True:
+                return True, res_json.get('msg') or res_json.get('message') or '短信验证码已发送，请注意查收'
+            if res_json.get('res') in ('success', 'wechat_success', 'cpdaily_success'):
+                return True, res_json.get('returnMessage') or '短信验证码已发送，请注意查收'
+            err_msg = (
+                res_json.get('errormsg')
+                or res_json.get('errorMsg')
+                or res_json.get('returnMessage')
+                or res_json.get('message')
+                or res_json.get('msg')
+                or f'发送失败（code={res_json.get("errorcode") or res_json.get("code") or "unknown"}）'
+            )
+            _safe_print(f'[CAS-2FA] SMS send business failure: {err_msg}')
+            return False, str(err_msg)
+        return False, '发送验证码返回格式异常'
+    return False, last_error
+
+
+def uia_login_with_result(stu_id, stu_pwd, base_session=None):
+    """Log in through NJFU CAS and return a structured result dict."""
+    session = base_session if base_session is not None else _new_jwxt_session()
+    verify_tls = _jwxt_verify_tls()
+    try:
+        session.get(app_url, verify=verify_tls, allow_redirects=True, timeout=10)
+        login_url = uia_url
+        login_page = None
+        soup = None
+        form = None
+        for attempt in range(2):
+            login_page = session.get(
+                login_url,
+                verify=verify_tls,
+                allow_redirects=True,
+                timeout=10,
+            )
+            login_page = _follow_cas_page_redirects(session, login_page, verify_tls=verify_tls)
+            soup = BeautifulSoup(login_page.content, 'html.parser')
+            form = soup.find('form', id='fm1') or soup.find('form', id='casLoginForm')
+            if form is None:
+                for candidate in soup.find_all('form'):
+                    if candidate.find('input', {'name': 'username'}) and (
+                        candidate.find('input', {'type': 'password'})
+                        or candidate.find('input', {'name': 'password'})
+                    ):
+                        form = candidate
+                        break
+            if form is not None:
+                break
+            if attempt == 0:
+                session.cookies.clear()
+                parts = urlsplit(login_url)
+                query = [(k, v) for k, v in parse_qsl(parts.query) if k != 'renew']
+                query.append(('renew', 'true'))
+                login_url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ''))
+        if not form:
+            title = soup.title.get_text(' ', strip=True)[:80] if soup and soup.title else '无标题'
+            msg = f'未找到统一认证登录表单（HTTP {login_page.status_code if login_page else "N/A"}，页面：{title}）'
+            _safe_print(f'[CAS] {msg} url={_safe_cas_url(login_page.url if login_page else login_url)}')
+            add_log(msg, 'warning')
+            return {'status': 'error', 'session': None, 'error': msg}
+
+        # Only copy hidden fields supplied by the form (avoid sending unrelated
+        # submit buttons like submitTips alongside submit).
+        data = {}
+        for field in form.find_all('input', {'type': 'hidden'}):
+            name = field.get('name')
+            if name:
+                data[name] = field.get('value', '')
+        salt_field = soup.find('input', id='pwdDefaultEncryptSalt')
+        salt = salt_field.get('value', '').strip() if salt_field else ''
+        if salt:
+            data['password'] = encrypt_aes(stu_pwd, salt)
+            data.setdefault('lt', '')
+            data.setdefault('dllt', 'userNamePasswordLogin')
+        else:
+            data['password'] = encrypt_rsa(stu_pwd)
+            data['encrypted'] = 'true'
+            data.setdefault('loginType', '1')
+        data['username'] = stu_id
+        data.setdefault('_eventId', 'submit')
+        data['rememberMe'] = 'true'
+        data['submit'] = '登 录'
+
+        action = form.get('action') or login_page.url
+        post_url = urljoin(login_page.url, action)
+        post_parts = urlsplit(post_url)
+        if post_parts.scheme != 'https' or (post_parts.hostname or '').lower() != 'uia.njfu.edu.cn':
+            msg = '统一认证表单提交地址异常'
+            _safe_print(f'[CAS] {msg}: {_safe_cas_url(post_url)}')
+            return {'status': 'error', 'session': None, 'error': msg}
+
+        response = session.post(
+            post_url,
+            data=data,
+            headers={
+                'Origin': 'https://uia.njfu.edu.cn',
+                'Referer': login_page.url,
+                'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            verify=verify_tls,
+            allow_redirects=True,
+            timeout=15,
+        )
+        response = _follow_cas_page_redirects(session, response, verify_tls=verify_tls)
+        return _classify_cas_response(session, response, stu_id, stu_pwd, verify_tls=verify_tls)
     except requests.exceptions.SSLError as e:
         error_msg = f'SSL connection error: {str(e)}'
         _safe_print(f'[ERROR] {error_msg}')
         add_log(error_msg, 'warning')
         _safe_print(f'Traceback:\n{traceback.format_exc()}')
-        return None
+        return {'status': 'error', 'session': None, 'error': '统一认证 SSL 连接失败，请检查服务器日志'}
     except requests.exceptions.Timeout as e:
         error_msg = f'Connection timeout: {str(e)}'
         _safe_print(f'[ERROR] {error_msg}')
         add_log(error_msg, 'warning')
         _safe_print(f'Details: {repr(e)}')
-        return None
+        return {'status': 'error', 'session': None, 'error': '连接统一认证超时，请稍后重试'}
     except requests.exceptions.ConnectionError as e:
         error_msg = f'Network connection error: {str(e)}'
         _safe_print(f'[ERROR] {error_msg}')
         add_log(error_msg, 'warning')
         _safe_print(f'Details: {repr(e)}')
-        return None
+        return {'status': 'error', 'session': None, 'error': '无法连接到学校统一认证服务器'}
     except Exception as e:
         error_msg = f'Unknown login error: {str(e)}'
         _safe_print(f'[ERROR] {error_msg}')
         add_log(f'Login failed: {str(e)}', 'error')
         _safe_print(f'Traceback:\n{traceback.format_exc()}')
-        return None
+        return {'status': 'error', 'session': None, 'error': f'登录异常: {str(e)}'}
+
+
+def uia_login_with_error(stu_id, stu_pwd):
+    """Log in through the current NJFU CAS form and return (session, error_message)."""
+    result = uia_login_with_result(stu_id, stu_pwd)
+    if result.get('status') == 'success':
+        return result.get('session'), None
+    return None, result.get('error')
+
+
+def uia_login(stu_id, stu_pwd):
+    """Log in through the current NJFU CAS form and return the authenticated session."""
+    session, _ = uia_login_with_error(stu_id, stu_pwd)
+    return session
 
 
 def query_grades(session):
@@ -1361,16 +2041,42 @@ def check_account_grades():
     name = account.get('name', account.get('stu_id', ''))
     try:
         print(f'\n[{name}] 开始检查成绩...')
-        session = uia_login(account['stu_id'], account['stu_pwd'])
-        if not session:
-            print(f' [{name}] 登录失败')
-            add_log(f'{name} 登录失败', 'warning')
-            return
-        current_grades = query_grades(session)
-        if not current_grades:
-            print(f' [{name}] 获取成绩失败')
-            add_log(f'{name} 获取成绩失败', 'warning')
-            return
+        saved_session = load_session_cookies()
+        current_grades = query_grades(saved_session) if saved_session.cookies else []
+        if current_grades:
+            save_session_cookies(saved_session)
+            with status_lock:
+                monitor_status['auth_required'] = False
+                monitor_status['auth_message'] = ''
+        else:
+            res = uia_login_with_result(account['stu_id'], account['stu_pwd'], base_session=saved_session)
+            if res.get('status') in ('2fa', 'device_trust'):
+                msg = res.get('error') or '需要重新登录并完成二次验证'
+                with status_lock:
+                    was_required = monitor_status.get('auth_required', False)
+                    monitor_status['auth_required'] = True
+                    monitor_status['auth_message'] = msg
+                if not was_required:
+                    print(f' [{name}] {msg}，请前往 Web 登录页重新验证')
+                    add_log(f'{name} 会话已失效，{msg}，请重新登录完成验证', 'warning')
+                update_status()
+                return
+            if res.get('status') != 'success' or not res.get('session'):
+                login_error = res.get('error') or ''
+                detail = f'（{login_error}）' if login_error else ''
+                print(f' [{name}] 登录失败{detail}')
+                add_log(f'{name} 登录失败{detail}', 'warning')
+                return
+            jwxt_session = res['session']
+            current_grades = query_grades(jwxt_session)
+            if not current_grades:
+                print(f' [{name}] 获取成绩失败')
+                add_log(f'{name} 获取成绩失败', 'warning')
+                return
+            save_session_cookies(jwxt_session)
+            with status_lock:
+                monitor_status['auth_required'] = False
+                monitor_status['auth_message'] = ''
         print(f' [{name}] 成功获取成绩，共 {len(current_grades)} 门课程')
         existing_daily_grades = load_account_daily_grades()
         current_semester = get_current_semester(current_grades)
@@ -1821,71 +2527,287 @@ def handle_unexpected_error(e):
     return jsonify({'success': False, 'message': '服务器内部错误'}), 500
 
 
+def _complete_login_response(session_obj, stu_id, stu_pwd, challenge_id=None):
+    """Finalize login after CAS authentication succeeds, persisting encrypted cookies."""
+    grades = query_grades(session_obj)
+    if not grades:
+        return jsonify({'success': False, 'message': '登录成功但无法获取成绩，请稍后重试'}), 401
+    real_name = get_student_name(session_obj)
+    save_session_cookies(session_obj)
+    with account_lock:
+        account = _load_account()
+        if account is None:
+            account = {
+                'id': 1,
+                'stu_id': stu_id,
+                'stu_pwd': stu_pwd,
+                'name': real_name if real_name else stu_id,
+                'email': '',
+                'notifications': {
+                    'email_enabled': True,
+                    'wechat_enabled': False,
+                    'wechat_webhook': '',
+                    'telegram_enabled': False,
+                    'telegram_bot_token': '',
+                    'telegram_chat_id': ''
+                },
+                'has_seen_guide': False
+            }
+            save_account_history(grades)
+            add_log(f'监控账号注册成功：{account["name"]}', 'success')
+        else:
+            if account['stu_id'] != stu_id:
+                account['stu_id'] = stu_id
+                account['stu_pwd'] = stu_pwd
+                account['name'] = real_name if real_name else stu_id
+                save_account_history(grades)
+                add_log(f'监控账号已切换为 {account["name"]}', 'success')
+            else:
+                account['stu_pwd'] = stu_pwd
+                if real_name:
+                    account['name'] = real_name
+        _save_account(account)
+    with status_lock:
+        monitor_status['auth_required'] = False
+        monitor_status['auth_message'] = ''
+    update_status()
+    config_wakeup_event.set()
+    if challenge_id:
+        _remove_pending_auth(challenge_id)
+    session.pop('pending_challenge_id', None)
+    session['account'] = True
+    session['stu_id'] = stu_id
+    session.permanent = True
+    add_log(f'{account.get("name", stu_id)} 登录成功', 'success')
+    return jsonify({
+        'success': True,
+        'message': '登录成功',
+        'user': _public_account(account)
+    })
+
+
+def _handle_cas_result_response(res, stu_id, stu_pwd, existing_challenge_id=None):
+    status = res.get('status')
+    if status == 'success' and res.get('session'):
+        return _complete_login_response(res['session'], stu_id, stu_pwd, challenge_id=existing_challenge_id)
+    if status == '2fa':
+        two_fa = res['two_fa']
+        if existing_challenge_id:
+            entry = _get_pending_auth(existing_challenge_id)
+            if entry:
+                entry.update({'session': res['session'], 'stage': '2fa', 'two_fa': two_fa, 'created_at': time.time()})
+                challenge_id = existing_challenge_id
+            else:
+                challenge_id = _store_pending_auth({'session': res['session'], 'stu_id': stu_id, 'stu_pwd': stu_pwd, 'stage': '2fa', 'two_fa': two_fa})
+        else:
+            challenge_id = _store_pending_auth({'session': res['session'], 'stu_id': stu_id, 'stu_pwd': stu_pwd, 'stage': '2fa', 'two_fa': two_fa})
+        session['pending_challenge_id'] = challenge_id
+        return jsonify({
+            'success': False,
+            'require_2fa': True,
+            'challenge_id': challenge_id,
+            'message': res.get('error') or '需要完成手机短信二次验证',
+            'masked_phone': two_fa.get('phone_masked', ''),
+            'phone_prefilled': bool(two_fa.get('phone_prefilled')),
+            'phone_readonly': bool(two_fa.get('phone_readonly')),
+            'phone_needs_input': not (two_fa.get('phone_prefilled') and two_fa.get('phone_readonly')),
+        })
+    if status == 'device_trust':
+        trust_info = res['trust_info']
+        if existing_challenge_id:
+            entry = _get_pending_auth(existing_challenge_id)
+            if entry:
+                entry.update({'session': res['session'], 'stage': 'device_trust', 'trust_info': trust_info, 'created_at': time.time()})
+                challenge_id = existing_challenge_id
+            else:
+                challenge_id = _store_pending_auth({'session': res['session'], 'stu_id': stu_id, 'stu_pwd': stu_pwd, 'stage': 'device_trust', 'trust_info': trust_info})
+        else:
+            challenge_id = _store_pending_auth({'session': res['session'], 'stu_id': stu_id, 'stu_pwd': stu_pwd, 'stage': 'device_trust', 'trust_info': trust_info})
+        session['pending_challenge_id'] = challenge_id
+        return jsonify({
+            'success': False,
+            'require_device_trust': True,
+            'challenge_id': challenge_id,
+            'message': res.get('error') or '检测到新的登录设备，请选择本次登录方式',
+        })
+    if existing_challenge_id:
+        _remove_pending_auth(existing_challenge_id)
+    session.pop('pending_challenge_id', None)
+    return jsonify({'success': False, 'message': res.get('error') or '学号或密码错误'}), 401
+
+
 @app.route('/api/login', methods=['POST'])
 def login():
-    """登录（首次登录自动注册为监控账号）"""
+    """登录（首次登录自动注册为监控账号，支持手机短信二次验证与新设备确认）"""
     try:
         data = request.json or {}
-        stu_id = data.get('stu_id', '')
+        stu_id = (data.get('stu_id') or '').strip()
         stu_pwd = data.get('stu_pwd', '')
         if not stu_id or not stu_pwd:
             return jsonify({'success': False, 'message': '请输入学号和密码'}), 400
         login_key = f"login:{_client_ip()}"
-        if not check_rate_limit(login_key, 6, 300):
+        if not check_rate_limit(login_key, 8, 300):
             return jsonify({'success': False, 'message': '登录尝试过于频繁，请稍后再试'}), 429
-        session_obj = uia_login(stu_id, stu_pwd)
-        if not session_obj:
-            return jsonify({'success': False, 'message': '学号或密码错误'}), 401
-        grades = query_grades(session_obj)
-        if not grades:
-            return jsonify({'success': False, 'message': '登录失败，无法获取成绩'}), 401
-        real_name = get_student_name(session_obj)
-        with account_lock:
-            account = _load_account()
-            if account is None:
-                account = {
-                    'id': 1,
-                    'stu_id': stu_id,
-                    'stu_pwd': stu_pwd,
-                    'name': real_name if real_name else stu_id,
-                    'email': '',
-                    'notifications': {
-                        'email_enabled': True,
-                        'wechat_enabled': False,
-                        'wechat_webhook': '',
-                        'telegram_enabled': False,
-                        'telegram_bot_token': '',
-                        'telegram_chat_id': ''
-                    },
-                    'has_seen_guide': False
-                }
-                save_account_history(grades)
-                add_log(f'监控账号注册成功：{account["name"]}', 'success')
-            else:
-                # 更新密码（学号换了则重新初始化）
-                if account['stu_id'] != stu_id:
-                    account['stu_id'] = stu_id
-                    account['stu_pwd'] = stu_pwd
-                    account['name'] = real_name if real_name else stu_id
-                    save_account_history(grades)
-                    add_log(f'监控账号已切换为 {account["name"]}', 'success')
-                else:
-                    account['stu_pwd'] = stu_pwd
-                    if real_name:
-                        account['name'] = real_name
-            _save_account(account)
-        session['account'] = True
-        session['stu_id'] = stu_id
-        session.permanent = True
-        add_log(f'{account.get("name", stu_id)} 登录成功', 'success')
-        return jsonify({
-            'success': True,
-            'message': '登录成功',
-            'user': _public_account(account)
-        })
+        old_cid = session.pop('pending_challenge_id', None)
+        if old_cid:
+            _remove_pending_auth(old_cid)
+        res = uia_login_with_result(stu_id, stu_pwd)
+        return _handle_cas_result_response(res, stu_id, stu_pwd)
     except Exception as e:
         add_log(f'登录失败: {str(e)}', 'error')
         return jsonify({'success': False, 'message': f'登录失败: {str(e)}'}), 500
+
+
+@app.route('/api/login/2fa/send', methods=['POST'])
+def login_2fa_send():
+    """在交互式二次验证流程中触发学校发送短信验证码"""
+    try:
+        data = request.json or {}
+        challenge_id = (data.get('challenge_id') or '').strip()
+        phone = (data.get('phone') or '').strip()
+        if not challenge_id or session.get('pending_challenge_id') != challenge_id:
+            return jsonify({'success': False, 'message': '验证会话无效或已过期，请重新登录'}), 400
+        entry = _get_pending_auth(challenge_id)
+        if not entry or entry.get('stage') != '2fa':
+            return jsonify({'success': False, 'message': '验证会话已过期，请重新登录'}), 400
+        if not check_rate_limit(f"2fa_send:{_client_ip()}", 6, 300):
+            return jsonify({'success': False, 'message': '发送过于频繁，请稍后再试'}), 429
+        if phone and not re.fullmatch(r'1[3-9]\d{9}', phone):
+            return jsonify({'success': False, 'message': '手机号格式不正确'}), 400
+        ok, message = _send_cas_sms_code(entry, phone_override=phone)
+        if ok:
+            return jsonify({'success': True, 'message': message})
+        return jsonify({'success': False, 'message': message}), 400
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'发送验证码失败: {str(e)}'}), 500
+
+
+@app.route('/api/login/2fa/verify', methods=['POST'])
+def login_2fa_verify():
+    """提交短信验证码完成统一认证二次验证"""
+    try:
+        data = request.json or {}
+        challenge_id = (data.get('challenge_id') or '').strip()
+        sms_code = (data.get('sms_code') or '').strip()
+        phone = (data.get('phone') or '').strip()
+        if not challenge_id or session.get('pending_challenge_id') != challenge_id:
+            return jsonify({'success': False, 'message': '验证会话无效或已过期，请重新登录'}), 400
+        entry = _get_pending_auth(challenge_id)
+        if not entry or entry.get('stage') != '2fa':
+            return jsonify({'success': False, 'message': '验证会话已过期，请重新登录'}), 400
+        if not sms_code:
+            return jsonify({'success': False, 'message': '请输入短信验证码'}), 400
+        if not check_rate_limit(f"2fa_verify:{_client_ip()}", 12, 300):
+            return jsonify({'success': False, 'message': '验证尝试过于频繁，请稍后再试'}), 429
+
+        two_fa = entry['two_fa']
+        http_session = entry['session']
+        post_url = two_fa['form_action']
+        post_parts = urlsplit(post_url)
+        if post_parts.scheme != 'https' or (post_parts.hostname or '').lower() != 'uia.njfu.edu.cn':
+            _remove_pending_auth(challenge_id)
+            return jsonify({'success': False, 'message': '统一认证验证提交地址异常'}), 400
+
+        form_data = dict(two_fa.get('hidden_fields') or {})
+        if not two_fa.get('username_disabled'):
+            form_data[two_fa['username_name']] = two_fa.get('username_value') or entry['stu_id']
+        if not two_fa.get('phone_disabled'):
+            form_data[two_fa['phone_name']] = phone or two_fa.get('phone_value', '')
+        form_data[two_fa['code_name']] = sms_code
+        form_data[two_fa['submit_name']] = two_fa.get('submit_value') or '登 录'
+        _safe_print(
+            '[CAS-2FA] Verify submit: '
+            + json.dumps({
+                'keys': sorted(form_data.keys()),
+                'event_id': form_data.get('_eventId', ''),
+                'login_type': form_data.get('loginType', ''),
+                'type_val': form_data.get('type', ''),
+                'phone_disabled': bool(two_fa.get('phone_disabled')),
+                'username_disabled': bool(two_fa.get('username_disabled')),
+                'code_len': len(sms_code),
+            }, ensure_ascii=False)
+        )
+
+        verify_tls = _jwxt_verify_tls()
+        resp = http_session.post(
+            post_url,
+            data=form_data,
+            headers={
+                'Origin': 'https://uia.njfu.edu.cn',
+                'Referer': two_fa.get('page_url') or uia_url,
+                'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            verify=verify_tls,
+            allow_redirects=True,
+            timeout=15,
+        )
+        resp = _follow_cas_page_redirects(http_session, resp, verify_tls=verify_tls)
+        res = _classify_cas_response(http_session, resp, entry['stu_id'], entry['stu_pwd'], verify_tls=verify_tls)
+        return _handle_cas_result_response(res, entry['stu_id'], entry['stu_pwd'], existing_challenge_id=challenge_id)
+    except Exception as e:
+        add_log(f'二次验证失败: {str(e)}', 'error')
+        return jsonify({'success': False, 'message': f'验证失败: {str(e)}'}), 500
+
+
+@app.route('/api/login/device-trust', methods=['POST'])
+def login_device_trust():
+    """响应统一认证的新设备确认弹窗（设为可信任设备 / 仅登录一次）"""
+    try:
+        data = request.json or {}
+        challenge_id = (data.get('challenge_id') or '').strip()
+        trust = bool(data.get('trust', False))
+        if not challenge_id or session.get('pending_challenge_id') != challenge_id:
+            return jsonify({'success': False, 'message': '验证会话无效或已过期，请重新登录'}), 400
+        entry = _get_pending_auth(challenge_id)
+        if not entry or entry.get('stage') != 'device_trust':
+            return jsonify({'success': False, 'message': '验证会话已过期，请重新登录'}), 400
+
+        trust_info = entry['trust_info']
+        http_session = entry['session']
+        post_url = trust_info['form_action']
+        post_parts = urlsplit(post_url)
+        if post_parts.scheme != 'https' or (post_parts.hostname or '').lower() != 'uia.njfu.edu.cn':
+            _remove_pending_auth(challenge_id)
+            return jsonify({'success': False, 'message': '统一认证设备确认提交地址异常'}), 400
+
+        form_data = dict(trust_info.get('hidden_fields') or {})
+        form_data['_eventId'] = 'trustDevice' if trust else 'trustOnce'
+        _safe_print(
+            '[CAS-TRUST] Submit: '
+            + json.dumps({
+                'keys': sorted(form_data.keys()),
+                'event_id': form_data['_eventId'],
+                'trust': trust,
+            }, ensure_ascii=False)
+        )
+        verify_tls = _jwxt_verify_tls()
+        resp = http_session.post(
+            post_url,
+            data=form_data,
+            headers={
+                'Origin': 'https://uia.njfu.edu.cn',
+                'Referer': trust_info.get('page_url') or uia_url,
+                'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            verify=verify_tls,
+            allow_redirects=True,
+            timeout=15,
+        )
+        resp = _follow_cas_page_redirects(http_session, resp, verify_tls=verify_tls)
+        res = _classify_cas_response(http_session, resp, entry['stu_id'], entry['stu_pwd'], verify_tls=verify_tls)
+        return _handle_cas_result_response(res, entry['stu_id'], entry['stu_pwd'], existing_challenge_id=challenge_id)
+    except Exception as e:
+        add_log(f'设备确认失败: {str(e)}', 'error')
+        return jsonify({'success': False, 'message': f'设备确认失败: {str(e)}'}), 500
+
+
+@app.route('/api/login/cancel', methods=['POST'])
+def login_cancel():
+    """取消当前的二次验证或设备确认会话"""
+    cid = session.pop('pending_challenge_id', None)
+    if cid:
+        _remove_pending_auth(cid)
+    return jsonify({'success': True})
 
 
 @app.route('/api/logout', methods=['POST'])

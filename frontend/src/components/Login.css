@@ -122,6 +122,100 @@
   transform: none;
 }
 
+.verify-step-badge {
+  align-self: center;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(102, 126, 234, 0.12);
+  color: #4f5bd5;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.readonly-field {
+  padding: 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #f9fafb;
+  color: #374151;
+  font-size: 14px;
+}
+
+.sms-row {
+  display: flex;
+  gap: 10px;
+}
+
+.sms-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.sms-send-btn {
+  flex-shrink: 0;
+  min-width: 108px;
+  padding: 0 14px;
+  border: 1px solid #667eea;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #4f5bd5;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.sms-send-btn:hover:not(:disabled) {
+  background: rgba(102, 126, 234, 0.08);
+}
+
+.sms-send-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.secondary-btn {
+  background: #f3f4f6;
+  color: #374151;
+  border: 1px solid #e5e7eb;
+  padding: 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.secondary-btn:hover:not(:disabled) {
+  background: #e5e7eb;
+}
+
+.secondary-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.text-link-btn {
+  background: none;
+  border: none;
+  color: #667eea;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.text-link-btn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.device-trust-desc {
+  margin: 0;
+  color: #4b5563;
+  font-size: 14px;
+  line-height: 1.7;
+  text-align: center;
+}
+
 .login-footer {
   margin-top: 30px;
   padding-top: 20px;

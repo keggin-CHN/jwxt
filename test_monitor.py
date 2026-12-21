@@ -35,10 +35,10 @@ assert result['courses'][0]['gpa'] == 4.0
 print('virtual courses OK')
 
 # Account store
-account = {'id': 1, 'stu_id': '2410403132', 'name': 'test', 'email': '', 'notifications': {}, 'stu_pwd': 'secret'}
+account = {'id': 1, 'stu_id': '0000000000', 'name': 'test', 'email': '', 'notifications': {}, 'stu_pwd': 'secret'}
 monitor._save_account(account)
 loaded = monitor._load_account()
-assert loaded['stu_id'] == '2410403132'
+assert loaded['stu_id'] == '0000000000'
 assert loaded['stu_pwd'] == 'secret'
 public = monitor._public_account(loaded)
 assert 'stu_pwd' not in public
