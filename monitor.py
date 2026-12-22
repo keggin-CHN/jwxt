@@ -35,6 +35,11 @@ for _stream in (sys.stdout, sys.stderr):
 DEFAULT_SMTP_SERVER = "smtp.resend.com"
 DEFAULT_SMTP_PORT = 465
 DEFAULT_SMTP_USERNAME = "resend"
+OPEN_SOURCE_REPO_URL = "https://github.com/keggin-CHN/jwxt"
+ALREADY_BOUND_MESSAGE = f"该系统已被其他账号使用，无法切换或顶替。如需使用，请自行部署开源项目：{OPEN_SOURCE_REPO_URL}"
+DEVICE_TRUST_COOKIE_NAMES = {'CAS_DEVICE', 'casvfy', 'sudy_doubleLogin', 'CAS_FP'}
+_last_bg_login_attempt = 0.0
+BG_REAUTH_RETRY_SECONDS = 1800
 CAS_RSA_MODULUS_HEX = "008aed7e057fe8f14c73550b0e6467b023616ddc8fa91846d2613cdb7f7621e3cada4cd5d812d627af6b87727ade4e26d26208b7326815941492b2204c3167ab2d53df1e3a2c9153bdb7c8c2e968df97a5e7e01cc410f92c4c2c2fba529b3ee988ebc1fca99ff5119e036d732c368acf8beba01aa2fdafa45b21e4de4928d0d403"
 CAS_RSA_EXPONENT_HEX = "010001"
 
@@ -310,33 +315,51 @@ def save_account_virtual_courses(courses):
 
 
 def save_session_cookies(sess):
-    """Persist JWXT/CAS cookies (including trusted-device cookies) in encrypted SQLite."""
+    """Merge and persist JWXT/CAS cookies (including trusted-device cookies) in encrypted SQLite.
+
+    Merging prevents a jwxt-only session refresh from wiping out previously issued
+    uia.njfu.edu.cn device-trust cookies (CAS_DEVICE / sudy_doubleLogin / casvfy / CASTGC).
+    """
     if not sess:
         return
     now = int(time.time())
-    cookies = []
+    merged = {}
+    existing = _load_account_blob('session_cookies', [])
+    if isinstance(existing, list):
+        for item in existing:
+            if not isinstance(item, dict) or not item.get('name'):
+                continue
+            exp = item.get('expires')
+            if isinstance(exp, (int, float)) and exp < now:
+                continue
+            key = (item.get('domain') or '', item.get('path') or '/', item['name'])
+            merged[key] = item
     for c in sess.cookies:
         if c.expires and isinstance(c.expires, (int, float)) and c.expires < now:
             continue
-        cookies.append({
+        if not c.value:
+            continue
+        key = (c.domain or '', c.path or '/', c.name)
+        merged[key] = {
             'name': c.name,
             'value': c.value,
             'domain': c.domain,
             'path': c.path or '/',
             'secure': bool(c.secure),
             'expires': int(c.expires) if isinstance(c.expires, (int, float)) else None,
-        })
-    _save_account_blob('session_cookies', cookies)
+        }
+    _save_account_blob('session_cookies', list(merged.values()))
 
 
-def load_session_cookies(sess=None):
-    """Restore persisted JWXT/CAS cookies into a requests.Session."""
+def _restore_cookies(sess, allowed_names=None):
     target = sess if sess is not None else _new_jwxt_session()
     stored = _load_account_blob('session_cookies', [])
     now = int(time.time())
     if isinstance(stored, list):
         for item in stored:
             if not isinstance(item, dict) or not item.get('name'):
+                continue
+            if allowed_names is not None and item['name'] not in allowed_names:
                 continue
             exp = item.get('expires')
             if isinstance(exp, (int, float)) and exp < now:
@@ -352,6 +375,29 @@ def load_session_cookies(sess=None):
             except Exception:
                 continue
     return target
+
+
+def load_session_cookies(sess=None):
+    """Restore all persisted JWXT/CAS cookies into a requests.Session."""
+    return _restore_cookies(sess, allowed_names=None)
+
+
+def load_device_trust_cookies(sess=None):
+    """Restore only device-trust cookies (no CASTGC) for interactive password login.
+
+    Keeping CASTGC out ensures homepage login always verifies the user's password
+    while still presenting CAS_DEVICE / sudy_doubleLogin so CAS skips redundant 2FA.
+    """
+    return _restore_cookies(sess, allowed_names=DEVICE_TRUST_COOKIE_NAMES)
+
+
+def _already_bound_response():
+    return jsonify({
+        'success': False,
+        'already_bound': True,
+        'repo_url': OPEN_SOURCE_REPO_URL,
+        'message': ALREADY_BOUND_MESSAGE,
+    }), 403
 
 
 def load_system_config():
@@ -449,6 +495,9 @@ def clear_rate_limit(key):
 
 
 def _client_ip():
+    cf_ip = request.headers.get('CF-Connecting-IP', '').strip()
+    if cf_ip:
+        return cf_ip
     forwarded = request.headers.get('X-Forwarded-For', '')
     if forwarded:
         return forwarded.split(',')[0].strip()
@@ -1289,7 +1338,7 @@ def _send_cas_sms_code(entry, phone_override=''):
     return False, last_error
 
 
-def uia_login_with_result(stu_id, stu_pwd, base_session=None):
+def uia_login_with_result(stu_id, stu_pwd, base_session=None, allow_sso_reuse=False):
     """Log in through NJFU CAS and return a structured result dict."""
     session = base_session if base_session is not None else _new_jwxt_session()
     verify_tls = _jwxt_verify_tls()
@@ -1308,6 +1357,17 @@ def uia_login_with_result(stu_id, stu_pwd, base_session=None):
             )
             login_page = _follow_cas_page_redirects(session, login_page, verify_tls=verify_tls)
             soup = BeautifulSoup(login_page.content, 'html.parser')
+            final_host = (urlparse(login_page.url).hostname or '').lower()
+            if (
+                allow_sso_reuse
+                and login_page.status_code == 200
+                and final_host != 'uia.njfu.edu.cn'
+                and not soup.find('input', {'name': 'execution'})
+                and not _is_2fa_page(soup)
+                and not _is_device_trust_page(soup)
+            ):
+                _safe_print(f'[CAS] Silent SSO reuse succeeded -> {_safe_cas_url(login_page.url)}')
+                return {'status': 'success', 'session': session, 'error': None}
             form = soup.find('form', id='fm1') or soup.find('form', id='casLoginForm')
             if form is None:
                 for candidate in soup.find_all('form'):
@@ -1320,6 +1380,9 @@ def uia_login_with_result(stu_id, stu_pwd, base_session=None):
             if form is not None:
                 break
             if attempt == 0:
+                if allow_sso_reuse:
+                    # Do NOT wipe valid CASTGC / CAS_DEVICE cookies on unexpected responses.
+                    break
                 session.cookies.clear()
                 parts = urlsplit(login_url)
                 query = [(k, v) for k, v in parse_qsl(parts.query) if k != 'renew']
@@ -2035,6 +2098,7 @@ def send_telegram_notification(bot_token, chat_id, new_grade, old_gpa, new_gpa, 
 
 def check_account_grades():
     """检查账号成绩"""
+    global _last_bg_login_attempt
     account = _load_account()
     if not account:
         return
@@ -2049,7 +2113,39 @@ def check_account_grades():
                 monitor_status['auth_required'] = False
                 monitor_status['auth_message'] = ''
         else:
-            res = uia_login_with_result(account['stu_id'], account['stu_pwd'], base_session=saved_session)
+            # Step 1: try silent SSO ticket renewal via persisted CASTGC/CAS_DEVICE (no password, no SMS).
+            sso_session = load_session_cookies()
+            try:
+                verify_tls = _jwxt_verify_tls()
+                sso_resp = sso_session.get(uia_url, verify=verify_tls, allow_redirects=True, timeout=15)
+                sso_resp = _follow_cas_page_redirects(sso_session, sso_resp, verify_tls=verify_tls)
+                sso_host = (urlparse(sso_resp.url).hostname or '').lower()
+                if sso_resp.status_code == 200 and sso_host != 'uia.njfu.edu.cn':
+                    current_grades = query_grades(sso_session)
+                    if current_grades:
+                        save_session_cookies(sso_session)
+                        with status_lock:
+                            monitor_status['auth_required'] = False
+                            monitor_status['auth_message'] = ''
+                        print(f' [{name}] 静默 SSO 续期成功')
+            except Exception as sso_err:
+                _safe_print(f'[CAS] Silent SSO refresh failed: {type(sso_err).__name__}')
+
+        if not current_grades:
+            # Step 2: avoid spamming password+2FA logins every cycle when auth_required is already set.
+            with status_lock:
+                already_required = monitor_status.get('auth_required', False)
+            now_ts = time.time()
+            if already_required and (now_ts - _last_bg_login_attempt) < BG_REAUTH_RETRY_SECONDS:
+                return
+            _last_bg_login_attempt = now_ts
+            reauth_session = load_session_cookies()
+            res = uia_login_with_result(
+                account['stu_id'],
+                account['stu_pwd'],
+                base_session=reauth_session,
+                allow_sso_reuse=True,
+            )
             if res.get('status') in ('2fa', 'device_trust'):
                 msg = res.get('error') or '需要重新登录并完成二次验证'
                 with status_lock:
@@ -2529,11 +2625,19 @@ def handle_unexpected_error(e):
 
 def _complete_login_response(session_obj, stu_id, stu_pwd, challenge_id=None):
     """Finalize login after CAS authentication succeeds, persisting encrypted cookies."""
+    global _last_bg_login_attempt
+    with account_lock:
+        existing_account = _load_account()
+        if existing_account is not None and existing_account.get('stu_id') != stu_id:
+            if challenge_id:
+                _remove_pending_auth(challenge_id)
+            session.pop('pending_challenge_id', None)
+            add_log('已拦截非绑定账号的登录尝试', 'warning')
+            return _already_bound_response()
     grades = query_grades(session_obj)
     if not grades:
         return jsonify({'success': False, 'message': '登录成功但无法获取成绩，请稍后重试'}), 401
     real_name = get_student_name(session_obj)
-    save_session_cookies(session_obj)
     with account_lock:
         account = _load_account()
         if account is None:
@@ -2556,17 +2660,18 @@ def _complete_login_response(session_obj, stu_id, stu_pwd, challenge_id=None):
             save_account_history(grades)
             add_log(f'监控账号注册成功：{account["name"]}', 'success')
         else:
-            if account['stu_id'] != stu_id:
-                account['stu_id'] = stu_id
-                account['stu_pwd'] = stu_pwd
-                account['name'] = real_name if real_name else stu_id
-                save_account_history(grades)
-                add_log(f'监控账号已切换为 {account["name"]}', 'success')
-            else:
-                account['stu_pwd'] = stu_pwd
-                if real_name:
-                    account['name'] = real_name
+            if account.get('stu_id') != stu_id:
+                if challenge_id:
+                    _remove_pending_auth(challenge_id)
+                session.pop('pending_challenge_id', None)
+                add_log('已拦截非绑定账号的登录尝试', 'warning')
+                return _already_bound_response()
+            account['stu_pwd'] = stu_pwd
+            if real_name:
+                account['name'] = real_name
         _save_account(account)
+        save_session_cookies(session_obj)
+    _last_bg_login_attempt = 0.0
     with status_lock:
         monitor_status['auth_required'] = False
         monitor_status['auth_message'] = ''
@@ -2636,9 +2741,18 @@ def _handle_cas_result_response(res, stu_id, stu_pwd, existing_challenge_id=None
     return jsonify({'success': False, 'message': res.get('error') or '学号或密码错误'}), 401
 
 
+@app.route('/api/instance-info', methods=['GET'])
+def get_instance_info():
+    """Public instance status (no personal information exposed)."""
+    return jsonify({
+        'bound': _load_account() is not None,
+        'repo_url': OPEN_SOURCE_REPO_URL,
+    })
+
+
 @app.route('/api/login', methods=['POST'])
 def login():
-    """登录（首次登录自动注册为监控账号，支持手机短信二次验证与新设备确认）"""
+    """登录（单用户专属：首次登录绑定账号，后续禁止其他学号顶替；复用可信任设备 Cookie）"""
     try:
         data = request.json or {}
         stu_id = (data.get('stu_id') or '').strip()
@@ -2648,10 +2762,18 @@ def login():
         login_key = f"login:{_client_ip()}"
         if not check_rate_limit(login_key, 8, 300):
             return jsonify({'success': False, 'message': '登录尝试过于频繁，请稍后再试'}), 429
+        with account_lock:
+            existing_account = _load_account()
+        if existing_account is not None and existing_account.get('stu_id') != stu_id:
+            add_log('已拦截非绑定账号的登录尝试', 'warning')
+            return _already_bound_response()
         old_cid = session.pop('pending_challenge_id', None)
         if old_cid:
             _remove_pending_auth(old_cid)
-        res = uia_login_with_result(stu_id, stu_pwd)
+        # Only attach device-trust cookies (not CASTGC) when owner re-authenticates,
+        # so password verification is always enforced while skipping redundant 2FA prompts.
+        base_session = load_device_trust_cookies() if existing_account is not None else None
+        res = uia_login_with_result(stu_id, stu_pwd, base_session=base_session, allow_sso_reuse=False)
         return _handle_cas_result_response(res, stu_id, stu_pwd)
     except Exception as e:
         add_log(f'登录失败: {str(e)}', 'error')

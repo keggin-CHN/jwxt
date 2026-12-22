@@ -96,7 +96,9 @@ expected = {
     '/api/system/config', '/api/account/grades', '/api/account/daily',
     '/api/account/config', '/api/account', '/api/account/virtual-courses',
     '/api/logs', '/api/logs/clear', '/api/test/email', '/api/system/test/email',
-    '/api/test/wechat', '/api/test/telegram'
+    '/api/test/wechat', '/api/test/telegram', '/api/instance-info',
+    '/api/login/2fa/send', '/api/login/2fa/verify', '/api/login/device-trust',
+    '/api/login/cancel',
 }
 missing = expected - rules
 assert not missing, f'missing routes: {missing}'
@@ -117,8 +119,23 @@ with monitor.app.test_client() as client:
     assert r.status_code == 401
     r = client.get('/api/logs')
     assert r.status_code == 401
-    # login with fake creds (should fail CAS but not crash)
-    r = client.post('/api/login', json={'stu_id': 'x', 'stu_pwd': 'y'})
+    # instance-info must expose bound status & repo_url without leaking personal info
+    r = client.get('/api/instance-info')
+    assert r.status_code == 200
+    info = r.get_json()
+    assert info['bound'] is True
+    assert 'github.com/keggin-CHN/jwxt' in info['repo_url']
+    assert '0000000000' not in str(info)
+    # login with a DIFFERENT stu_id must be rejected immediately with 403 and self-host repo link
+    r = client.post('/api/login', json={'stu_id': '9999999999', 'stu_pwd': 'y'})
+    assert r.status_code == 403, r.status_code
+    body = r.get_json()
+    assert body['already_bound'] is True
+    assert 'github.com/keggin-CHN/jwxt' in body['message']
+    assert monitor._load_account()['stu_id'] == '0000000000'
+    assert monitor.load_account_virtual_courses()['courses'][0]['name'] == '测试'
+    # login with the OWNER stu_id and fake creds (should hit CAS and fail with 401)
+    r = client.post('/api/login', json={'stu_id': '0000000000', 'stu_pwd': 'y'})
     assert r.status_code in (401, 500), r.status_code
     # simulate session
     with client.session_transaction() as sess:

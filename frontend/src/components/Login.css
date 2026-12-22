@@ -41,6 +41,36 @@
   border-radius: 8px;
   font-size: 14px;
   text-align: center;
+  word-break: break-word;
+}
+
+.login-message a {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.instance-bound-banner {
+  padding: 10px 14px;
+  margin-bottom: 18px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #4b5563;
+  background: #f3f4f6;
+  border: 1px solid #e5e7eb;
+  text-align: center;
+  word-break: break-word;
+}
+
+.instance-bound-banner a {
+  color: #4f5bd5;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.instance-bound-banner a:hover {
+  text-decoration: underline;
 }
 
 .login-message.success {

@@ -2,10 +2,16 @@ import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import './Login.css';
 
+const DEFAULT_REPO_URL = 'https://github.com/keggin-CHN/jwxt';
+
 function Login({ onLoginSuccess }) {
   const [formData, setFormData] = useState({
     stu_id: '',
     stu_pwd: ''
+  });
+  const [instanceInfo, setInstanceInfo] = useState({
+    bound: false,
+    repoUrl: DEFAULT_REPO_URL
   });
   const [stage, setStage] = useState('credentials'); // 'credentials' | '2fa' | 'device_trust'
   const [challengeId, setChallengeId] = useState('');
@@ -20,7 +26,21 @@ function Login({ onLoginSuccess }) {
   const [smsSending, setSmsSending] = useState(false);
   const [smsCountdown, setSmsCountdown] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState({ text: '', type: '' });
+  const [message, setMessage] = useState({ text: '', type: '', linkUrl: '' });
+
+  useEffect(() => {
+    let active = true;
+    axios.get('/api/instance-info', { withCredentials: true })
+      .then((res) => {
+        if (!active || !res?.data) return;
+        setInstanceInfo({
+          bound: Boolean(res.data.bound),
+          repoUrl: res.data.repo_url || DEFAULT_REPO_URL
+        });
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     if (smsCountdown <= 0) return undefined;
@@ -38,11 +58,11 @@ function Login({ onLoginSuccess }) {
     }));
   };
 
-  const showMessage = (text, type = 'info', duration = 6000) => {
-    setMessage({ text, type });
+  const showMessage = (text, type = 'info', duration = 6000, linkUrl = '') => {
+    setMessage({ text, type, linkUrl });
     if (duration > 0) {
       setTimeout(() => {
-        setMessage((prev) => (prev.text === text ? { text: '', type: '' } : prev));
+        setMessage((prev) => (prev.text === text ? { text: '', type: '', linkUrl: '' } : prev));
       }, duration);
     }
   };
@@ -89,7 +109,7 @@ function Login({ onLoginSuccess }) {
     setSmsCode('');
     setPhone('');
     setSmsCountdown(0);
-    setMessage({ text: '', type: '' });
+    setMessage({ text: '', type: '', linkUrl: '' });
   };
 
   const handleSubmit = async (e) => {
@@ -109,7 +129,13 @@ function Login({ onLoginSuccess }) {
     } catch (error) {
       console.error('登录失败:', error);
       const payload = error?.response?.data;
-      showMessage(payload?.message || '登录失败，请检查网络连接', 'error', 0);
+      if (payload?.already_bound) {
+        const repoUrl = payload.repo_url || instanceInfo.repoUrl || DEFAULT_REPO_URL;
+        setInstanceInfo({ bound: true, repoUrl });
+        showMessage('该系统已被其他账号使用，无法切换或顶替。如需使用，请自行部署开源项目：', 'error', 0, repoUrl);
+      } else {
+        showMessage(payload?.message || '登录失败，请检查网络连接', 'error', 0);
+      }
     } finally {
       setLoading(false);
     }
@@ -200,9 +226,25 @@ function Login({ onLoginSuccess }) {
           <h1>🎓 成绩监控系统</h1>
           <p>南京林业大学</p>
         </div>
+        {instanceInfo.bound && stage === 'credentials' && (
+          <div className="instance-bound-banner">
+            当前系统已被使用，仅限原账号登录。如需使用，请自行部署：
+            <a href={instanceInfo.repoUrl} target="_blank" rel="noopener noreferrer">
+              {instanceInfo.repoUrl}
+            </a>
+          </div>
+        )}
         {message.text && (
           <div className={`login-message ${message.type}`}>
-            {message.text}
+            <span>{message.text}</span>
+            {message.linkUrl && (
+              <>
+                {' '}
+                <a href={message.linkUrl} target="_blank" rel="noopener noreferrer">
+                  {message.linkUrl}
+                </a>
+              </>
+            )}
           </div>
         )}
 
