@@ -2750,9 +2750,38 @@ def get_instance_info():
     })
 
 
+def _saved_owner_session_alive():
+    """Return True if the persisted JWXT/CAS session can still fetch grades (or renew silently)."""
+    with status_lock:
+        if monitor_status.get('auth_required'):
+            return False
+    saved = load_session_cookies()
+    if not saved.cookies:
+        return False
+    # Fast path: if the monitor thread fetched grades cleanly within the last 60s, trust it.
+    with status_lock:
+        last_dt = _parse_dt(monitor_status.get('last_check_time') or '')
+    if last_dt and (datetime.now() - last_dt).total_seconds() < 60:
+        return True
+    try:
+        if query_grades(saved):
+            save_session_cookies(saved)
+            return True
+        verify_tls = _jwxt_verify_tls()
+        sso_resp = saved.get(uia_url, verify=verify_tls, allow_redirects=True, timeout=15)
+        sso_resp = _follow_cas_page_redirects(saved, sso_resp, verify_tls=verify_tls)
+        if sso_resp.status_code == 200 and (urlparse(sso_resp.url).hostname or '').lower() != 'uia.njfu.edu.cn':
+            if query_grades(saved):
+                save_session_cookies(saved)
+                return True
+    except Exception as e:
+        _safe_print(f'[CAS] Saved owner session check failed: {type(e).__name__}')
+    return False
+
+
 @app.route('/api/login', methods=['POST'])
 def login():
-    """登录（单用户专属：首次登录绑定账号，后续禁止其他学号顶替；复用可信任设备 Cookie）"""
+    """登录（单用户专属：禁止异号顶替；原账号密码匹配且服务端会话有效时免二次验证码）"""
     try:
         data = request.json or {}
         stu_id = (data.get('stu_id') or '').strip()
@@ -2770,8 +2799,27 @@ def login():
         old_cid = session.pop('pending_challenge_id', None)
         if old_cid:
             _remove_pending_auth(old_cid)
-        # Only attach device-trust cookies (not CASTGC) when owner re-authenticates,
-        # so password verification is always enforced while skipping redundant 2FA prompts.
+        # If the owner signs in from another browser/phone while the server already holds
+        # a live CAS-verified session, verify the stored password in constant time and
+        # issue a browser session directly instead of re-triggering SMS 2FA.
+        if existing_account is not None:
+            stored_pwd = existing_account.get('stu_pwd') or ''
+            pwd_matches = bool(stored_pwd) and hmac.compare_digest(
+                stu_pwd.encode('utf-8'), stored_pwd.encode('utf-8')
+            )
+            if pwd_matches and _saved_owner_session_alive():
+                session['account'] = True
+                session['stu_id'] = stu_id
+                session.permanent = True
+                add_log(f'{existing_account.get("name", stu_id)} 复用服务端有效会话登录成功', 'success')
+                return jsonify({
+                    'success': True,
+                    'reused_session': True,
+                    'message': '登录成功（已复用有效会话）',
+                    'user': _public_account(existing_account),
+                })
+        # Only attach device-trust cookies (not CASTGC) when re-authenticating against CAS,
+        # so password verification is always enforced if stored password changed or session expired.
         base_session = load_device_trust_cookies() if existing_account is not None else None
         res = uia_login_with_result(stu_id, stu_pwd, base_session=base_session, allow_sso_reuse=False)
         return _handle_cas_result_response(res, stu_id, stu_pwd)

@@ -137,6 +137,29 @@ with monitor.app.test_client() as client:
     # login with the OWNER stu_id and fake creds (should hit CAS and fail with 401)
     r = client.post('/api/login', json={'stu_id': '0000000000', 'stu_pwd': 'y'})
     assert r.status_code in (401, 500), r.status_code
+    # login with the OWNER stu_id and CORRECT stored password while server session is alive
+    # must reuse the server session directly without calling CAS / sending SMS
+    s_live = monitor._new_jwxt_session()
+    s_live.cookies.set('CASTGC', 'LIVE', domain='uia.njfu.edu.cn', path='/authserver')
+    monitor.save_session_cookies(s_live)
+    orig_check_time = monitor.monitor_status.get('last_check_time')
+    orig_auth_req = monitor.monitor_status.get('auth_required', False)
+    orig_cas_login = monitor.uia_login_with_result
+    def _fail_if_called(*a, **kw):
+        raise AssertionError('CAS login should NOT be called when reusing valid owner session')
+    monitor.uia_login_with_result = _fail_if_called
+    try:
+        monitor.monitor_status['auth_required'] = False
+        monitor.monitor_status['last_check_time'] = monitor._format_dt(monitor.datetime.now())
+        r = client.post('/api/login', json={'stu_id': '0000000000', 'stu_pwd': 'secret'})
+        assert r.status_code == 200, r.status_code
+        body = r.get_json()
+        assert body['success'] is True and body['reused_session'] is True
+        assert 'stu_pwd' not in body['user']
+    finally:
+        monitor.uia_login_with_result = orig_cas_login
+        monitor.monitor_status['last_check_time'] = orig_check_time
+        monitor.monitor_status['auth_required'] = orig_auth_req
     # simulate session
     with client.session_transaction() as sess:
         sess['account'] = True
